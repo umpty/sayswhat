@@ -1,9 +1,13 @@
-use std::process::Command;
+//! The program as a user starts it, with servers and clients of these tests.
 
+mod authority;
+mod files;
+mod run;
+mod support;
+
+/// Not a test of its own: the other tests start this file again as the program that sends a
+/// request. Without its variable it does nothing.
 #[test]
-fn prints_greeting() {
-    let binary = env!("CARGO_BIN_EXE_sayswhat");
-    let output = Command::new(binary).output().unwrap();
-    assert!(output.status.success());
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "hello, world\n");
+fn client() {
+    support::client();
 }
