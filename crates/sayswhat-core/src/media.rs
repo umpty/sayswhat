@@ -278,6 +278,11 @@ mod tests {
                 problem: None,
             };
             assert_eq!(unpack(coding, body.clone(), UNPACKED), whole, "{coding}");
+            let bomb = unpack(coding, packed(coding, &vec![0; 1 << 20]), 1000);
+            assert!(
+                bomb.bytes.len() == 1000 && bomb.problem.is_some(),
+                "{coding}"
+            );
             assert!(
                 unpack(coding, body[..body.len() / 2].to_vec(), UNPACKED)
                     .problem
@@ -290,6 +295,7 @@ mod tests {
                     .is_some()
             );
         }
+        const { assert!(UNPACKED <= 64 << 20) };
         let twice = packed("br", &packed("gzip", &text));
         assert_eq!(unpack("gzip, br", twice, UNPACKED).bytes, text);
         let mut raw = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());

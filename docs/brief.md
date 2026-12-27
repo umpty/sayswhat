@@ -82,12 +82,16 @@ Stored are the certificate authority, the rules and the settings, each in a file
 | Idle | no processor time | `scripts/budgets` |
 | Download of the command | under 8 MB | the release |
 
+Measured on 2026-12-27 with the release build in a container with three processors on an Apple M4 Max, with other work on the machine: start of the command 0.5 ms, 0.06 ms more per request, 10.5 MB of memory during a body of 2 GB, 103 MB with 100,000 requests, 16,700 requests per second, 24 ms for a filter over 100,000 requests and 103 ms for a search in all their bodies. `scripts/started` measures the start of the window on a worker for each system.
+
 ## Entry points
 
 See the threats in [architecture.md](architecture.md#threats).
 
 ## Deviations
 
+- The window and the command are in English only. Every word in the window is a label, and the terms are those of HTTP.
+- The window does not remember its size and place.
 - The window and the command are two programs. The command is one static file that runs in any container. The window needs the web view of the system, which a test machine does not have.
 - Undo: a rule that is removed can be put back until the window closes. Requests are not a document, so there is nothing else to undo.
 

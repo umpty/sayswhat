@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Starts the window of `make bundle` five times without showing it, and prints how long each took.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+case "$(uname -s)" in
+  Darwin) start=(target/bundle/sayswhat.app/Contents/MacOS/sayswhat-window) ;;
+  Linux) start=(xvfb-run --auto-servernum target/release/sayswhat-window) ;;
+  *) start=(target/x86_64-pc-windows-msvc/release/sayswhat-window.exe) ;;
+esac
+for _ in 1 2 3 4 5; do "${start[@]}" --check; done

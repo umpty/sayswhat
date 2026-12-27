@@ -1,0 +1,9 @@
+Package: sayswhat-window
+Version: @version@
+Architecture: @architecture@
+Maintainer: umpty <noreply@umpty.github.io>
+Depends: libwebkit2gtk-4.1-0, libgtk-3-0t64 | libgtk-3-0, libc6 (>= 2.39)
+Section: devel
+Priority: optional
+Homepage: https://github.com/umpty/sayswhat
+Description: Shows what programs, browsers and phones send to servers

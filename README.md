@@ -22,6 +22,20 @@ Windows:
 
 Run the same command again to update. With Homebrew: `brew install umpty/tap/sayswhat` and `brew upgrade`.
 
+This is the command. The window is a separate download at the [releases](https://github.com/umpty/sayswhat/releases): a `.dmg` for macOS 13 or newer, an `.exe` for Windows 10 or newer, and a `.deb` or `.tar.gz` for Linux with glibc 2.39 and WebKitGTK 4.1. Install the next version over it. Each has the command too. In the application for macOS it is `/Applications/sayswhat.app/Contents/MacOS/sayswhat`.
+
+The window is not signed by Apple or Microsoft, so the system stops it the first time. On macOS: System Settings, Privacy & Security, Open Anyway. On Windows: More info, Run anyway.
+
+### Remove
+
+Take the certificate and its key off the machine first, and then remove the program:
+
+```sh
+sayswhat ca remove
+```
+
+The uninstaller for Windows does this by itself. The rules stay in the directory `sayswhat` with your settings: `~/Library/Application Support` on macOS, `~/.config` on Linux and `%APPDATA%` on Windows.
+
 ## Usage
 
 Put it in front of any command. Nothing on the machine is changed: the program gets a proxy and a certificate in its environment, made for this one run.
@@ -46,13 +60,29 @@ In a test, keep the traffic and check it. The command ends with the code of the 
 sayswhat run --har orders.har --expect 'method:post path:/orders status:201' --refuse 'status:5xx' -- npm test
 ```
 
+### The window
+
+The window shows the same traffic while it runs: headers, query, cookies, times, WebSocket messages, and bodies as JSON, form, image, protobuf without its schema, text or bytes. From there you can send a request again with changes, make a rule out of it, hold requests to change them by hand, copy it as curl, and open and save HAR files.
+
+Setup has everything that connects a program to it:
+
+| For | Setup |
+|---|---|
+| A browser | Open browser: Chrome, Chromium, Edge or Brave with an empty profile. Nothing on the machine is changed |
+| Programs in a terminal | Copy the command with the address of the proxy |
+| All programs that use the setting of the system | System proxy, and Trust under Certificate |
+| Firefox | Set the proxy in its network settings, and import the saved certificate in its certificate settings |
+| A phone | Listen on the network, set the address as the proxy of the Wi-Fi network, let the phone in when it shows up, and open the address in the browser of the phone for the certificate |
+
+The keys are the arrows in the list, Ctrl+F or Cmd+F for the search, Ctrl+K or Cmd+K to empty the list and Escape to close the details.
+
 ### What it does not change
 
 Over HTTP/1 both sides get the bytes that the other one sent: the case and order of header names, white space, chunks and trailers. Only the first line of a request without encryption is written as a server expects it. Over HTTP/2 the fields, bodies and trailers are the same, and the division into frames is not.
 
 ### Secrets
 
-A HAR file and the lines on the screen have no passwords, tokens and cookies in them. Each is replaced by `[hidden 1]`, with the same number wherever the same value stood. They are found by the name of a header, parameter or field, by the shape of a known kind of token, and then by their value everywhere else. A body that cannot be searched, such as an image or a binary message, is left out, and the command says how many.
+A HAR file and the lines on the screen have no passwords, tokens and cookies in them. Each is replaced by `[hidden 1]`, with the same number wherever the same value stood. They are found by the name of a header, parameter or field, by the shape of a known kind of token, and then, in a HAR file, by their value everywhere else. A body that cannot be searched, such as an image or a binary message, is left out, and the command says how many. A secret under a name that says nothing about it, such as `seed`, is not recognised, so look at a file before you share it.
 
 With `--with-secrets` everything stays, and the name of the file has to contain `secrets`.
 
@@ -72,7 +102,7 @@ sayswhat read from-chrome.har --har clean.har
 | `method:post` `host:api` `path:/v1` | The text there |
 | `status:404` `status:4xx` `status:200-299` | The status |
 | `type:json` | The type of the answer |
-| `header:x-id` `body:"not found"` | The text in the headers or bodies of both sides |
+| `header:x-id` `body:"not found"` | The text in the headers or bodies of both sides, in the first 4 MB of each |
 | `over:500ms` `larger:1m` | Slow or large ones |
 | `is:error` | Failed, or a status from 400 |
 | `is:changed` `is:held` `is:open` `is:ws` `is:repeated` | Changed by a rule, waiting for you, still running, a WebSocket, sent again by you |
@@ -99,7 +129,16 @@ sayswhat read from-chrome.har --har clean.har
 
 ### Programs that are set to a proxy
 
-`sayswhat proxy` listens on `127.0.0.1:8899`, for programs that read neither their environment nor a certificate from it. They have to trust the certificate that `sayswhat ca export` writes. The key is in the file that `sayswhat ca show` names, which only you can read. `sayswhat ca make --only example.test` makes one that is worthless for every other host.
+`sayswhat proxy` listens on `127.0.0.1:8899`, for programs that read neither their environment nor a certificate from it. They have to trust its certificate:
+
+```sh
+sayswhat ca make --only example.test
+sayswhat ca trust
+```
+
+With `--only` it is worthless for every other host. `sayswhat ca export` writes it for programs with a list of their own. The key is in the file that `sayswhat ca show` names, which only you can read. `sayswhat ca remove` takes the certificate off the list of the system and deletes the key. On Linux both need root, and the command prints what to run.
+
+With `sayswhat proxy --system`, every program that follows the setting of the system on macOS, Windows or GNOME uses the proxy until it ends. The setting from before comes back at the end, also when the program is killed. Should both the program and its guard be killed, programs connect directly, and `sayswhat restore` or the next start puts the setting back.
 
 A phone or another computer can only connect when you name both addresses:
 
@@ -113,6 +152,10 @@ sayswhat proxy --network 192.0.2.10 --device 192.0.2.20
 - On macOS, Go trusts only the certificates of the system.
 - A program that accepts only the certificate of its own server refuses this one. It is shown as such, and `--skip` lets its traffic go by unseen.
 - HTTP/3 is not used by programs that are set to a proxy.
+- WebSocket messages are shown and cannot be changed.
+- With the system proxy, browsers leave out servers on the same machine.
+- Applications on Android trust an added certificate only when they are built to. Setup has the configuration to copy.
+- No proxy behind another proxy, no client certificates and no names of protobuf fields.
 
 ## Development
 

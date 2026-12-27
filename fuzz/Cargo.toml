@@ -1,0 +1,22 @@
+[package]
+name = "sayswhat-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bytes = "1"
+libfuzzer-sys = "0.4"
+sayswhat-core = { path = "../crates/sayswhat-core" }
+
+[[bin]]
+name = "strangers"
+path = "fuzz_targets/strangers.rs"
+test = false
+doc = false
+
+[workspace]

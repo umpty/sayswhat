@@ -5,6 +5,7 @@
 
 pub mod authority;
 pub mod body;
+pub mod browser;
 pub mod curl;
 pub mod filter;
 pub mod frames;
@@ -14,10 +15,15 @@ pub mod json;
 pub mod media;
 pub mod moment;
 pub mod places;
+pub mod protobuf;
 pub mod proxy;
 pub mod redact;
 pub mod rules;
+pub mod session;
 pub mod summary;
+pub mod system;
 pub mod text;
 pub mod traffic;
+pub mod trust;
 pub mod upstream;
+pub mod view;

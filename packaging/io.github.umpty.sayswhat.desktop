@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=sayswhat
+Comment=Shows what programs, browsers and phones send to servers
+Exec=sayswhat-window
+Icon=io.github.umpty.sayswhat
+Terminal=false
+Categories=Development;Network;
+Keywords=http;https;proxy;har;websocket;debug;

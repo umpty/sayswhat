@@ -89,13 +89,11 @@ impl Printer {
         } else {
             Secrets::Hide
         };
-        if let Some(better) = output
-            .har
-            .as_deref()
-            .filter(|_| output.with_secrets)
-            .and_then(har::name_with_secrets)
-        {
-            return Err(Failure::usage(&har::HarError::Name(better)));
+        let files = [&output.har, &output.json].into_iter().flatten();
+        for file in files.filter(|file| output.with_secrets && *file != Path::new("-")) {
+            if let Some(better) = har::name_with_secrets(file) {
+                return Err(Failure::usage(&har::HarError::Name(better)));
+            }
         }
         let lines = match &output.json {
             Some(path) if path == Path::new("-") => Lines::Json(Box::new(io::stdout())),
@@ -223,7 +221,7 @@ impl Printer {
         let lacks = [
             (
                 written.left_out,
-                "left out, because it cannot be searched for secrets",
+                "left out, where secrets cannot be searched for",
             ),
             (written.cut, "not whole"),
         ];
@@ -272,9 +270,15 @@ pub(crate) fn create(path: &Path) -> Result<File, Failure> {
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
-        .open(path)
-        .map_err(|error| Failure::at(path, &error))
+    let at = |error| Failure::at(path, &error);
+    let file = options.open(path).map_err(at)?;
+    // A file that was there keeps the rights it had, and others may have had some.
+    #[cfg(unix)]
+    if file.metadata().map_err(at)?.is_file() {
+        let own = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+        file.set_permissions(own).map_err(at)?;
+    }
+    Ok(file)
 }
 
 /// A closed output is the end of the output, and no fault.

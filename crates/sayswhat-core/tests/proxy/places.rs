@@ -160,6 +160,26 @@ mod network {
     }
 
     #[tokio::test]
+    async fn devices_that_are_not_allowed_cannot_keep_it_busy() {
+        use tokio::io::AsyncReadExt;
+        let proxy = Proxy::start(&[]).await;
+        let network = proxy.engine.join_network(address()).await.unwrap();
+        let mut silent = Vec::new();
+        for _ in 0..16 {
+            silent.push(TcpStream::connect(network).await.unwrap());
+        }
+        let ends = |mut stream: TcpStream, seconds: u64| async move {
+            let read = async move { stream.read(&mut [0; 16]).await.unwrap_or(0) };
+            let time = std::time::Duration::from_secs(seconds);
+            tokio::time::timeout(time, read).await == Ok(0)
+        };
+        assert!(ends(TcpStream::connect(network).await.unwrap(), 2).await);
+        let last = silent.pop().unwrap();
+        assert!(!ends(silent.pop().unwrap(), 1).await);
+        assert!(ends(last, 10).await);
+    }
+
+    #[tokio::test]
     async fn a_device_waits_until_it_is_allowed() {
         let server = Server::start(
             false,
@@ -175,6 +195,13 @@ mod network {
                 .await
                 .is_err()
         );
+        for wrong in ["0.0.0.0", "::", "127.0.0.1", "224.0.0.1"] {
+            let joined = proxy.engine.join_network(wrong.parse().unwrap()).await;
+            assert!(
+                joined.is_err() && proxy.engine.network().is_none(),
+                "{wrong}"
+            );
+        }
         let network = proxy.engine.join_network(own).await.unwrap();
         let connect = async || TcpStream::connect(network).await.unwrap();
         let request = format!("GET http://localhost:{}/ HTTP/1.1\r\n\r\n", server.port());

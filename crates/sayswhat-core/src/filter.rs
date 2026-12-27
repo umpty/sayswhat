@@ -6,6 +6,10 @@ use crate::traffic::{Exchange, Kind, Source, State, Traffic};
 
 const SEARCHED: usize = 4 * 1024 * 1024;
 
+const KINDS: &[&str] = &[
+    "method", "host", "path", "status", "type", "header", "body", "over", "larger", "is",
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Test {
     /// In the method or the address.
@@ -42,6 +46,8 @@ pub enum FilterError {
     Time(String),
     #[error("{0} is not a size such as 500, 20k or 1m")]
     Size(String),
+    #[error("{0}: is not a kind of word. Use one of {names}:, or path:{0}: for the text itself", names = KINDS.join(":, "))]
+    Kind(String),
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -62,6 +68,33 @@ fn words(text: &str) -> Vec<String> {
     words
 }
 
+/// The number of letters to add, take away or replace to get from one word to the other.
+fn distance(one: &str, other: &str) -> usize {
+    let mut row: Vec<usize> = (0..=other.len()).collect();
+    for (at, letter) in one.bytes().enumerate() {
+        let mut corner = row[0];
+        row[0] = at + 1;
+        for (to, wanted) in other.bytes().enumerate() {
+            let cost = corner + usize::from(letter != wanted);
+            corner = row[to + 1];
+            row[to + 1] = cost.min(corner + 1).min(row[to] + 1);
+        }
+    }
+    row[other.len()]
+}
+
+/// Whether a word looks like a kind that does not exist. An address with a port is text.
+fn is_mistaken(kind: &str, value: &str) -> bool {
+    if kind.is_empty()
+        || !kind.bytes().all(|letter| letter.is_ascii_lowercase())
+        || matches!(kind, "http" | "https" | "ws" | "wss")
+    {
+        return false;
+    }
+    let near = |known: &&str| distance(kind, known) <= if known.len() > 4 { 2 } else { 1 };
+    !value.bytes().all(|letter| letter.is_ascii_digit()) || KINDS.iter().any(near)
+}
+
 fn status(text: &str) -> Option<(u16, u16)> {
     let bytes = text.as_bytes();
     if let [hundred @ b'1'..=b'5', b'x' | b'X', b'x' | b'X'] = bytes {
@@ -69,7 +102,8 @@ fn status(text: &str) -> Option<(u16, u16)> {
         return Some((from, from + 99));
     }
     let (from, to) = text.split_once('-').unwrap_or((text, text));
-    Some((from.parse().ok()?, to.parse().ok()?))
+    let (from, to) = (from.parse().ok()?, to.parse().ok()?);
+    (from <= to).then_some((from, to))
 }
 
 #[expect(
@@ -135,6 +169,9 @@ impl Filter {
                     "repeated" => Test::Repeated,
                     other => return Err(FilterError::Is(other.into())),
                 },
+                Some((kind, value)) if is_mistaken(kind, value) => {
+                    return Err(FilterError::Kind(kind.into()));
+                }
                 _ => Test::Any(lower),
             };
             tests.push((wanted, found));
@@ -324,8 +361,23 @@ mod tests {
             "over:soon",
             "larger:big",
             "over:-1",
+            "status:500-400",
+            "statuz:500",
+            "stat:5xx",
+            "code:5xx",
+            "-hosts:api",
         ] {
             assert!(Filter::new(wrong).is_err(), "{wrong}");
+        }
+        for text in [
+            "localhost:3000",
+            "api.test:x",
+            "http:",
+            "https://a",
+            "/v1/a:b",
+            "abc:",
+        ] {
+            assert!(Filter::new(text).is_ok(), "{text}");
         }
         assert!(Filter::new("  - ").unwrap().is_empty());
         assert!(Filter::new("body:x").unwrap().reads());

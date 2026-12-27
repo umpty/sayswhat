@@ -37,7 +37,7 @@ use wire::{Prefixed, Wire};
 const CONNECTIONS: usize = 4000;
 /// Connections at the same time from devices that nobody let in.
 const STRANGERS: usize = 16;
-const STRANGER_PATIENCE: Duration = Duration::from_secs(10);
+const STRANGER_PATIENCE: Duration = Duration::from_secs(5);
 /// Devices that are remembered as having asked.
 const ASKED: usize = 32;
 const GREETING: Duration = Duration::from_millis(500);
@@ -303,6 +303,9 @@ impl Engine {
     pub async fn join_network(&self, address: IpAddr) -> Result<SocketAddr, StartError> {
         self.leave_network();
         let listen = SocketAddr::new(address, self.address.port());
+        if address.is_unspecified() || address.is_loopback() || address.is_multicast() {
+            return Err(StartError::Network(address));
+        }
         let failed = |error| StartError::Listen(listen, error);
         let listener = TcpListener::bind(listen).await.map_err(failed)?;
         let address = listener.local_addr().map_err(failed)?;
@@ -347,6 +350,8 @@ impl Engine {
 pub enum StartError {
     #[error("could not listen on {0}: {1}")]
     Listen(SocketAddr, io::Error),
+    #[error("{0} is not the address of this machine in a network")]
+    Network(IpAddr),
     #[error("{0}")]
     Trust(#[from] TrustError),
 }

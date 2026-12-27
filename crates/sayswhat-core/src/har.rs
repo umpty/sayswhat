@@ -80,7 +80,21 @@ pub fn write_file(
         return Err(HarError::Name(better));
     }
     let at = |error| HarError::File(path.display().to_string(), error);
-    let directory = path
+    let name = path.display().to_string();
+    // A pipe or a device is written to. Replacing it would take it from everybody else.
+    if std::fs::metadata(path).is_ok_and(|found| !found.is_file() && !found.is_dir()) {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(path)
+            .map_err(at)?;
+        let mut out = io::BufWriter::new(file);
+        let written = write(traffic, wanted, &mut out, secrets, &name)?;
+        out.flush().map_err(at)?;
+        return Ok(written);
+    }
+    // Behind a link, the file is replaced and not the link.
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+    let directory = real
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
@@ -90,10 +104,10 @@ pub fn write_file(
         wanted,
         &mut io::BufWriter::new(&mut file),
         secrets,
-        &path.display().to_string(),
+        &name,
     )?;
     file.as_file().sync_all().map_err(at)?;
-    file.persist(path).map_err(|error| at(error.error))?;
+    file.persist(&real).map_err(|error| at(error.error))?;
     Ok(written)
 }
 

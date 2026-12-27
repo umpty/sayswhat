@@ -13,7 +13,7 @@ A client (a program, a browser, a phone) is set to use this program as its proxy
 | `crates/sayswhat-window` | The window: a web view, the menu and the file dialogs. Hands every call of the page to the core | core, the built `ui` |
 | `ui` | The page in the window | The commands of the core |
 
-Inside the core the modules that decide (`head`, `body`, `frames`, `filter`, `rules`, `view`, `redact`, `har`, `curl`) take values and return values. The modules that talk to the outside are `proxy`, `upstream`, `authority`, `traffic`, `trust` and `system`.
+Inside the core the modules that decide (`head`, `body`, `frames`, `filter`, `rules`, `view`, `redact`, `har`, `curl`, `protobuf`) take values and return values. The modules that talk to the outside are `proxy`, `upstream`, `authority`, `traffic`, `browser`, `trust` and `system`. `session` puts them together for the window and for the command.
 
 ## Concurrency
 
@@ -37,6 +37,8 @@ A file with a higher `version` is refused and stays as it is.
 **A request over HTTP/1.** The head is read whole, at most 256 KB. When no rule applies, the bytes go on as they came, except for the address in the first line of a plain request, which a server expects without the host, and the headers that are meant for the proxy. The body goes on piece by piece as it arrives, and a copy goes to storage up to the limit per body.
 
 **A changed answer.** The rules are read once per request, in order. Each one that applies is noted at the request, and the head from before the change is kept next to the one that was sent.
+
+**The system proxy.** A second process of the same program starts first and waits for its input to end. Then the setting from before is written to `system-proxy.json`, and only then the setting changes. At the end the program puts the setting back and removes the file. When it is killed, the input of the second process ends, and that one does the same. When both are killed, the file is still there and the next start or `sayswhat restore` reads it. A setting that somebody else changed in the meantime is left alone.
 
 ## Threats
 

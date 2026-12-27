@@ -19,8 +19,13 @@ jobs:
     with:
       os: ${{ needs.repo.outputs.os }}
       packages: ${{ needs.repo.outputs.packages }}
+  page:
+    needs: repo
+    uses: umpty/.github/.github/workflows/web.yml@main
+    with:
+      directory: ui
   build:
-    needs: [repo, check]
+    needs: [repo, check, page]
     strategy:
       fail-fast: false
       matrix:
@@ -31,30 +36,25 @@ jobs:
       run:
         shell: bash
     env:
-      LIBC: ${{ needs.repo.outputs.packages == '' && 'musl' || 'gnu' }}
+      LIBC: musl
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - run: test "$GITHUB_REF_TYPE" = tag && git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-      - if: ${{ runner.os == 'Linux' && needs.repo.outputs.packages != '' }}
-        run: sudo apt-get update && xargs sudo apt-get install -y --no-install-recommends <<< "$PACKAGES"
+      - if: ${{ runner.os == 'Linux' }}
+        run: sudo apt-get update && xargs sudo apt-get install -y --no-install-recommends <<< "$PACKAGES musl-tools"
         env:
           PACKAGES: ${{ needs.repo.outputs.packages }}
-      - if: ${{ runner.os == 'Linux' && needs.repo.outputs.packages == '' }}
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
       - run: rustup toolchain install
       - run: |
           cargo metadata --no-deps --format-version 1 |
             jq -e --arg version "${GITHUB_REF_NAME#v}" '[.packages[].version] | unique == [$version]'
       - run: |
           name="${GITHUB_REPOSITORY#*/}"
-          binaries=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[].targets[] | select(.kind | index("bin")) | .name' | tr -d '\r')
+          binaries=sayswhat
           mkdir dist
-          if [ -z "$binaries" ]; then
-            exit 0
-          fi
           make notices
           if [ "$RUNNER_OS" = Windows ]; then
             export RUSTFLAGS="-C target-feature=+crt-static"
@@ -67,7 +67,7 @@ jobs:
           esac
           for target in $targets; do
             rustup target add "$target"
-            cargo build --release --locked --target "$target"
+            cargo build --release --locked --package sayswhat --target "$target"
             case "$target" in
               *-linux-*) os=linux ;;
               *-darwin) os=macos ;;
