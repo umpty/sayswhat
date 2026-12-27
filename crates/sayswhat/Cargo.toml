@@ -1,0 +1,15 @@
+[package]
+name = "sayswhat"
+description = "Shows what programs, browsers and phones send to servers, and lets you change it while you develop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+sayswhat-core.workspace = true
+
+[lints]
+workspace = true
