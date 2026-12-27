@@ -62,7 +62,6 @@ case "$RUNNER_OS" in
   macOS)
     # For a user macOS and Windows ask in a window, which nobody can answer here.
     "$program" ca export "$work/ca.pem"
-    sudo security authorizationdb write com.apple.trust-settings.admin allow
     sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$work/ca.pem"
     ;;
   Windows)
