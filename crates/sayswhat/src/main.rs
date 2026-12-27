@@ -6,6 +6,7 @@ mod arguments;
 mod ca;
 mod run;
 mod session;
+mod signals;
 
 use std::fmt::Display;
 use std::io::{self, Write};
@@ -21,6 +22,7 @@ use sayswhat_core::traffic::{Limits, Traffic};
 
 use arguments::{Arguments, Command, Proxy, Read};
 use session::{Printer, closed, start};
+use signals::Signals;
 
 /// Why it ends early, and with which code.
 struct Failure {
@@ -107,6 +109,7 @@ async fn proxy(arguments: &Proxy) -> Result<u8, Failure> {
             "the certificate has expired. Remove it with `sayswhat ca remove` and start again",
         ));
     }
+    let mut signals = Signals::new().map_err(Failure::new)?;
     let engine = start(arguments.port, authority, &arguments.watch).await?;
     note(&format!("listening on {}", engine.address()));
     if let Some(address) = arguments.network {
@@ -123,7 +126,7 @@ async fn proxy(arguments: &Proxy) -> Result<u8, Failure> {
         let printing = printer.follow(&engine);
         tokio::select! {
             result = printing => result.or_else(closed).map(|()| 0),
-            code = stopped() => Ok(code),
+            stop = signals.next() => Ok(stop.code()),
             () = strangers(&engine) => Ok(0),
         }
     };
@@ -147,28 +150,6 @@ async fn strangers(engine: &sayswhat_core::proxy::Engine) {
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
-}
-
-/// Waits for the signal to stop, and answers its code.
-#[cfg(unix)]
-async fn stopped() -> u8 {
-    use tokio::signal::unix::{SignalKind, signal};
-    let (Ok(mut interrupt), Ok(mut end)) = (
-        signal(SignalKind::interrupt()),
-        signal(SignalKind::terminate()),
-    ) else {
-        return std::future::pending().await;
-    };
-    tokio::select! {
-        _ = interrupt.recv() => 130,
-        _ = end.recv() => 143,
-    }
-}
-
-#[cfg(not(unix))]
-async fn stopped() -> u8 {
-    _ = tokio::signal::ctrl_c().await;
-    130
 }
 
 fn read(arguments: &Read) -> Result<u8, Failure> {

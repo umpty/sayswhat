@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::process::Stdio;
 
 use crate::support::{Home, ask, read, server};
@@ -45,7 +45,7 @@ fn writes_files_without_secrets() {
     for path in [&har, &json] {
         let text = read(path);
         for secret in ["abc123", "abcdefgh1", "hunter29", "cookie-value"] {
-            assert!(!text.contains(secret), "{secret} in {text}");
+            assert!(!text.contains(secret), "a secret is in {}", path.display());
         }
         #[cfg(unix)]
         {
@@ -163,6 +163,7 @@ fn follows_rules_and_refuses_those_that_need_a_person() {
 #[cfg(unix)]
 #[test]
 fn a_signal_reaches_the_program() {
+    use std::io::Read;
     let home = Home::new();
     let mut command = home.command();
     command.args([
@@ -230,7 +231,10 @@ fn listens_as_a_proxy() {
         assert!(read(&har).contains("\"entries\""));
     }
     #[cfg(not(unix))]
-    child.kill().unwrap();
+    {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
 }
 
 #[test]

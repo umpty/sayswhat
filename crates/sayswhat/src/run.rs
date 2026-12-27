@@ -14,6 +14,7 @@ use tokio::process::{Child, Command};
 
 use crate::arguments::{Browser, Run};
 use crate::session::{Printer, start};
+use crate::signals::{Signals, Stop};
 use crate::{Failure, note};
 
 /// How long requests that still run get after the program ended.
@@ -132,6 +133,7 @@ async fn follow(
     engine: &Engine,
     printer: &mut Printer,
 ) -> Result<u8, Failure> {
+    let mut signals = Signals::new().map_err(Failure::new)?;
     let mut child = command
         .kill_on_drop(true)
         .spawn()
@@ -140,7 +142,7 @@ async fn follow(
         let printing = printer.follow(engine);
         tokio::pin!(printing);
         let mut open = true;
-        let waiting = wait(&mut child);
+        let waiting = wait(&mut child, &mut signals);
         tokio::pin!(waiting);
         loop {
             tokio::select! {
@@ -167,39 +169,33 @@ async fn follow(
 }
 
 /// Waits for the program. A signal is for the program, and this one ends after it.
-#[cfg(unix)]
-async fn wait(child: &mut Child) -> std::io::Result<ExitStatus> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut end = signal(SignalKind::terminate())?;
-    let mut hang = signal(SignalKind::hangup())?;
+async fn wait(child: &mut Child, signals: &mut Signals) -> std::io::Result<ExitStatus> {
     loop {
-        let signal = tokio::select! {
+        tokio::select! {
             status = child.wait() => return status,
-            // The terminal gave this one to the program too.
-            _ = interrupt.recv() => continue,
-            _ = end.recv() => rustix::process::Signal::TERM,
-            _ = hang.recv() => rustix::process::Signal::HUP,
-        };
-        let id = child
-            .id()
-            .and_then(|id| i32::try_from(id).ok())
-            .and_then(rustix::process::Pid::from_raw);
-        if let Some(id) = id {
-            _ = rustix::process::kill_process(id, signal);
+            stop = signals.next() => pass_on(child, stop),
         }
     }
 }
 
-#[cfg(not(unix))]
-async fn wait(child: &mut Child) -> std::io::Result<ExitStatus> {
-    loop {
-        tokio::select! {
-            status = child.wait() => return status,
-            _ = tokio::signal::ctrl_c() => {}
-        }
+#[cfg(unix)]
+fn pass_on(child: &Child, stop: Stop) {
+    use rustix::process::{Pid, Signal, kill_process};
+    let signal = match stop {
+        // The terminal gave this one to the program too.
+        Stop::Interrupt => return,
+        Stop::Terminate => Signal::TERM,
+        Stop::HangUp => Signal::HUP,
+    };
+    let id = child.id().and_then(|id| i32::try_from(id).ok());
+    if let Some(id) = id.and_then(Pid::from_raw) {
+        _ = kill_process(id, signal);
     }
 }
+
+/// Windows gives both signals to every program of the terminal.
+#[cfg(not(unix))]
+fn pass_on(_: &Child, _: Stop) {}
 
 fn code(status: ExitStatus) -> u8 {
     #[cfg(unix)]
