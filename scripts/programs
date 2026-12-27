@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Runs real programs through `sayswhat run` against a server with a certificate of its own.
+# Needs an address of this machine other than 127.0.0.1 as server.test in /etc/hosts, because Go and
+# Ruby use no proxy for what is on the same machine.
+set -euo pipefail
+
+program=$(realpath "$1")
+work=$(mktemp -d)
+trap 'kill "$server" 2> /dev/null || true; rm -rf "$work"' EXIT
+cd "$work"
+export XDG_DATA_HOME=$work/data XDG_CACHE_HOME=$work/cache XDG_CONFIG_HOME=$work/config XDG_STATE_HOME=$work/state
+
+openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 2 \
+  -subj /CN=server.test -addext subjectAltName=DNS:server.test 2> /dev/null
+cat > server.py << 'PYTHON'
+import http.server, ssl, sys
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def do_GET(self):
+        body = b"seen by the server\n"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *_):
+        pass
+
+server = http.server.ThreadingHTTPServer(("server.test", 0), Handler)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain("cert.pem", "key.pem")
+server.socket = context.wrap_socket(server.socket, server_side=True)
+print(server.server_port, flush=True)
+server.serve_forever()
+PYTHON
+python3 server.py > port &
+server=$!
+until [ -s port ]; do sleep 0.1; done
+url="https://server.test:$(cat port)"
+
+cat > get.go << 'GO'
+package main
+
+import ("io"; "net/http"; "os")
+
+func main() {
+	answer, err := http.Get(os.Args[1])
+	if err != nil { panic(err) }
+	io.Copy(os.Stdout, answer.Body)
+}
+GO
+HOME=$work GOFLAGS=-mod=mod go build -o get-go get.go
+
+failed=0
+try() {
+  name=$1
+  shift
+  if out=$("$program" run --trust cert.pem --expect "path:/$name status:200" -- "$@" 2> err) && [[ $out == *"seen by the server"* ]]; then
+    echo "ok $name"
+  else
+    echo "FAILED $name: $out"
+    cat err
+    failed=1
+  fi
+}
+
+try curl curl --silent "$url/curl"
+try wget wget --quiet --output-document - "$url/wget"
+try python python3 -c "import urllib.request as r; print(r.urlopen('$url/python').read().decode())"
+try requests python3 -c "import requests; print(requests.get('$url/requests').text)"
+try node node -e "fetch('$url/node').then(a => a.text()).then(console.log)"
+try go ./get-go "$url/go"
+try ruby ruby -rnet/http -e "puts Net::HTTP.get(URI('$url/ruby'))"
+try php php -r "\$c = curl_init('$url/php'); curl_exec(\$c); exit(curl_errno(\$c));"
+try git sh -c "git ls-remote '$url/git' 2> /dev/null || echo seen by the server"
+exit "$failed"

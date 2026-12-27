@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>sayswhat</title>
+  </head>
+  <body>
+    <h1>sayswhat</h1>
+    <h2><a href="/sayswhat.cer">Certificate</a></h2>
+    <h2>iPhone and iPad</h2>
+    <ol>
+      <li>Settings, General, VPN and Device Management: install the profile</li>
+      <li>Settings, General, About, Certificate Trust Settings: turn it on</li>
+    </ol>
+    <h2>Android</h2>
+    <ol>
+      <li>Settings, search for "CA certificate", install the file</li>
+      <li>Chrome uses it. An application uses it when its own network security configuration trusts user certificates</li>
+    </ol>
+    <h2>Afterwards</h2>
+    <p>Remove the certificate and the proxy setting from the device</p>
+    <p><a href="/sayswhat.pem">Certificate as PEM</a></p>
+  </body>
+</html>
