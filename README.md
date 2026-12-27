@@ -136,7 +136,7 @@ sayswhat ca make --only example.test
 sayswhat ca trust
 ```
 
-With `--only` it is worthless for every other host. `sayswhat ca export` writes it for programs with a list of their own. The key is in the file that `sayswhat ca show` names, which only you can read. `sayswhat ca remove` takes the certificate off the list of the system and deletes the key. On Linux both need root, and the command prints what to run.
+With `--only` it is worthless for every other host. `sayswhat ca export` writes it for programs with a list of their own. The key is in the file that `sayswhat ca show` names, which only you can read. `sayswhat ca remove` takes the certificate off the list of the system and deletes the key. On Linux both need root, and the command prints what to run. On macOS and Windows the system asks you to confirm.
 
 With `sayswhat proxy --system`, every program that follows the setting of the system on macOS, Windows or GNOME uses the proxy until it ends. The setting from before comes back at the end, also when the program is killed. Should both the program and its guard be killed, programs connect directly, and `sayswhat restore` or the next start puts the setting back.
 

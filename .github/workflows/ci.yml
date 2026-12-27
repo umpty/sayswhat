@@ -58,6 +58,7 @@ jobs:
       - if: ${{ runner.os == 'Linux' }}
         run: dbus-run-session -- scripts/systems target/debug
       - if: ${{ runner.os != 'Linux' }}
+        timeout-minutes: 10
         run: scripts/systems target/debug
       - run: make bundle
       - run: scripts/started
