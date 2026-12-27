@@ -149,6 +149,9 @@ mod tests {
             assert!(pretty(text.as_bytes()).is_none(), "{text}");
         }
         assert!(pretty("[".repeat(100_000).as_bytes()).is_none());
+        let nested = |depth| "[".repeat(depth) + &"]".repeat(depth);
+        assert!(pretty(nested(500).as_bytes()).is_some());
+        assert!(pretty(nested(600).as_bytes()).is_none());
         let mut tokens = Tokens::new(b"\"never ends \\");
         assert_eq!((tokens.next(), tokens.at()), (None, 0));
     }

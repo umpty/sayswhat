@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# Changes the trusted certificates and the proxy of a worker, and checks that both come back.
+# It is for throwaway machines only: scripts/systems <directory with the programs>
+set -euo pipefail
+
+if [ "${GITHUB_ACTIONS:-}" != true ]; then
+  echo "this changes the settings of the machine, and runs on a worker only" >&2
+  exit 2
+fi
+program=$(cd "$1" && pwd)/sayswhat
+work=$(mktemp -d)
+state=$work/state/sayswhat/system-proxy.json
+data=$work/data/sayswhat
+export XDG_DATA_HOME=$work/data XDG_CACHE_HOME=$work/cache XDG_STATE_HOME=$work/state
+page=https://example.com/
+other=http://127.0.0.1:9/other.pac
+
+fail() {
+  echo "FAILED: $1" >&2
+  exit 1
+}
+ok() { echo "ok $1"; }
+trusted() { "$program" ca show | grep -q "^trusted here $1"; }
+# The parts of a system do not all see a change at once.
+soon() {
+  for _ in $(seq 10); do
+    if "$@"; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+# Asks as a program of this system does, with its proxy setting and its list of certificates.
+case "$RUNNER_OS" in
+  macOS)
+    ask() { nscurl --output "$work/page" "$page" > /dev/null 2>&1 && grep -qi "example domain" "$work/page"; }
+    setting() { networksetup -getautoproxyurl "$(networksetup -listallnetworkservices | sed -n 2p)"; }
+    another() {
+      networksetup -listallnetworkservices | sed 1d | while read -r service; do networksetup -setautoproxyurl "${service#\*}" "$other"; done
+    }
+    ;;
+  Windows)
+    LOCALAPPDATA=$(cygpath -w "$work")
+    APPDATA=$LOCALAPPDATA
+    export LOCALAPPDATA APPDATA
+    state=$work/sayswhat/state/system-proxy.json
+    data=$work/sayswhat/data
+    ask() { powershell -NoProfile -Command "(Invoke-WebRequest -UseBasicParsing $page).Content" 2> /dev/null | grep -qi "example domain"; }
+    setting() { MSYS_NO_PATHCONV=1 reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings' | grep -i AutoConfigURL || true; }
+    another() { MSYS_NO_PATHCONV=1 reg add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings' /v AutoConfigURL /t REG_SZ /d "$other" /f > /dev/null; }
+    ;;
+  Linux)
+    ask() { curl --silent --fail --proxy http://127.0.0.1:8899 "$page" | grep -qi "example domain"; }
+    setting() { gsettings get org.gnome.system.proxy mode && gsettings get org.gnome.system.proxy autoconfig-url; }
+    another() { gsettings set org.gnome.system.proxy autoconfig-url "$other"; }
+    ;;
+esac
+
+"$program" ca make > /dev/null
+trusted no || fail "a new certificate is trusted already"
+case "$RUNNER_OS" in
+  macOS)
+    # For a user macOS and Windows ask in a window, which nobody can answer here.
+    "$program" ca export "$work/ca.pem"
+    sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$work/ca.pem"
+    ;;
+  Windows)
+    "$program" ca export "$work/ca.cer"
+    certutil -addstore Root "$(cygpath -w "$work/ca.cer")" > /dev/null
+    ;;
+  Linux) sudo --preserve-env=XDG_DATA_HOME "$program" ca trust ;;
+esac
+soon trusted yes || fail "the certificate is not trusted"
+ok "the system trusts the certificate"
+
+before=$(setting)
+start() {
+  "$program" proxy --system > "$work/lines" 2> "$work/words" &
+  proxy=$!
+  for _ in $(seq 100); do
+    if grep -q "the system uses this proxy" "$work/words"; then return; fi
+    sleep 0.1
+  done
+  cat "$work/words"
+  fail "the system proxy was not set"
+}
+wait_until_back() {
+  for _ in $(seq 100); do
+    if [ ! -e "$state" ]; then return 0; fi
+    sleep 0.1
+  done
+  return 1
+}
+kill_hard() {
+  if [ "$RUNNER_OS" = Windows ]; then
+    taskkill //F //IM sayswhat.exe > /dev/null
+  else
+    pkill -9 -x sayswhat
+  fi
+}
+
+start
+setting | grep -q "proxy.pac" || fail "the setting does not name the file"
+soon ask || fail "no page through the proxy"
+sleep 1
+grep -q "200 GET $page" "$work/lines" || { cat "$work/lines" "$work/words"; fail "the request was not seen"; }
+ok "a program of the system goes through the proxy"
+
+if [ "$RUNNER_OS" = Windows ]; then
+  powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='sayswhat.exe'\" | Where-Object { \$_.CommandLine -notlike '*--put-proxy-back*' } | ForEach-Object { Stop-Process -Force -Id \$_.ProcessId }"
+else
+  kill -9 "$proxy"
+fi
+wait_until_back || fail "the guard did not put the setting back"
+[ "$(setting | tail -n 1)" = "$(tail -n 1 <<< "$before")" ] || fail "the setting is not as before: $(setting)"
+ok "the guard puts the setting back when the proxy is killed"
+
+start
+kill_hard
+sleep 1
+[ -e "$state" ] || fail "nothing is left to put back"
+if [ "$RUNNER_OS" != Linux ]; then
+  setting | grep -q "proxy.pac" || fail "the setting is gone, so this proves nothing"
+  soon ask || fail "no internet after both were killed"
+  ok "there is internet when the proxy and its guard were killed"
+fi
+"$program" restore
+[ ! -e "$state" ] || fail "the note is still there"
+[ "$(setting | tail -n 1)" = "$(tail -n 1 <<< "$before")" ] || fail "the setting is not as before: $(setting)"
+ok "restore puts the setting back"
+
+start
+kill_hard
+another
+"$program" restore
+[ ! -e "$state" ] || fail "the note is still there"
+setting | grep -q "$other" || fail "the setting of somebody else is gone: $(setting)"
+ok "a setting that somebody else made stays"
+
+case "$RUNNER_OS" in
+  Windows)
+    certutil -delstore Root "$("$program" ca show | sed -n 's/^name *//p')" > /dev/null
+    trusted no || fail "still trusted"
+    "$program" ca remove
+    ;;
+  Linux)
+    if "$program" ca remove 2> "$work/words"; then fail "removed without the right to"; fi
+    grep -q "Run this as root: rm '/usr/local/share/ca-certificates/sayswhat.crt' && update-ca-certificates --fresh" "$work/words" || { cat "$work/words"; fail "no command to run"; }
+    sudo bash -c "$(sed -n 's/.*Run this as root: //p' "$work/words")" > /dev/null
+    trusted no || fail "still trusted after the printed command"
+    "$program" ca remove
+    ;;
+  macOS)
+    sudo security remove-trusted-cert -d "$work/ca.pem"
+    sudo security delete-certificate -c "$("$program" ca show | sed -n 's/^name *//p')" /Library/Keychains/System.keychain
+    soon trusted no || fail "still trusted"
+    security add-certificates "$work/ca.pem"
+    security find-certificate -c sayswhat > /dev/null || fail "it is not in the keychain, so its removal proves nothing"
+    "$program" ca remove
+    if security find-certificate -a -c sayswhat | grep -q sayswhat; then fail "the certificate is still in a keychain"; fi
+    ;;
+esac
+if "$program" ca show 2> /dev/null; then fail "the certificate is still there"; fi
+[ -z "$(ls -A "$data" 2> /dev/null)" ] || fail "something is left: $(ls "$data")"
+ok "nothing is left of the certificate"

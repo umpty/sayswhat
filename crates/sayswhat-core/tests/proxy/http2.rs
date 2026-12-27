@@ -233,7 +233,17 @@ async fn follows_http2_without_encryption() {
     let server = server(false).await;
     let proxy = proxy(&server).await;
     let tunnel: TcpStream = proxy.tunnel("localhost", server.port).await;
-    let (mut sender, connection) = h2::client::handshake(tunnel).await.unwrap();
+    let (mut sender, mut connection) = h2::client::handshake(tunnel).await.unwrap();
+    let told = std::future::poll_fn(|context| {
+        _ = Future::poll(std::pin::Pin::new(&mut connection), context);
+        if connection.max_concurrent_send_streams() == 256 {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    });
+    let patience = std::time::Duration::from_secs(5);
+    tokio::time::timeout(patience, told).await.unwrap();
     tokio::spawn(connection);
     let request = Request::get(format!("http://localhost:{}/x", server.port))
         .body(())

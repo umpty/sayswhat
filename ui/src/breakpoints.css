@@ -1,0 +1,2 @@
+@custom-media --medium (width >= 48rem);
+@custom-media --wide (width >= 64rem);

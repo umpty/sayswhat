@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+    >
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>sayswhat</title>
+    <link rel="stylesheet" href="./src/tokens.css">
+    <link rel="stylesheet" href="./src/base.css">
+    <link rel="stylesheet" href="./src/page.css">
+    <link rel="stylesheet" href="./src/dialog.css">
+    <script type="module" src="./src/page/main.ts"></script>
+  </head>
+  <body>
+    <header class="bar" id="bar"></header>
+    <main class="work" id="work">
+      <h1 class="unseen">Requests</h1>
+      <section class="list" id="list" aria-label="Requests"></section>
+      <section class="detail" id="detail" aria-label="Request and answer" hidden></section>
+    </main>
+    <footer class="foot" id="foot"></footer>
+  </body>
+</html>

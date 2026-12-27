@@ -25,6 +25,11 @@ async fn follows_the_messages_of_a_websocket() {
     assert_eq!(frames[0], (false, FrameKind::Text, b"hello".to_vec()));
     assert_eq!(frames[1], (true, FrameKind::Text, b"word".to_vec()));
     assert_eq!(frames[2], (true, FrameKind::Close, Vec::new()));
+    // Only so many messages are kept, and the rest is counted.
+    let many = b"\x81\x80\x00\x00\x00\x00".repeat(10_005);
+    stream.write_all(&many).await.unwrap();
+    let row = proxy.until(1, |row| row.frames_dropped == 8).await;
+    assert_eq!(row.frames.len(), 10_000);
     stream.shutdown().await.unwrap();
     let mut rest = Vec::new();
     _ = stream.read_to_end(&mut rest).await;

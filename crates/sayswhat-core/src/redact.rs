@@ -40,6 +40,7 @@ const NAMES: &[&str] = &[
     "sharedkey",
     "credential",
     "session",
+    "sessid",
     "cookie",
     "csrf",
     "xsrf",
@@ -54,14 +55,20 @@ const NAMES: &[&str] = &[
     "cardnumber",
     "securitycode",
     "connectionstring",
+    "appkey",
+    "hmac",
+    "mnemonic",
+    "seedphrase",
 ];
 
 const WHOLE_NAMES: &[&str] = &[
-    "pass", "pin", "otp", "totp", "mfa", "cvv", "cvc", "hmac", "sid", "sig", "auth", "ssn", "iban",
+    "pass", "pin", "otp", "totp", "mfa", "cvv", "cvc", "sid", "sig", "auth", "ssn", "iban",
 ];
 
 /// Names that hold a secret in an address or a form, and all kinds of things elsewhere.
-const IN_FORMS: &[&str] = &["code", "key", "state", "nonce", "ticket", "hash", "s"];
+const IN_FORMS: &[&str] = &[
+    "code", "key", "state", "nonce", "ticket", "hash", "s", "sso",
+];
 
 static SHAPES: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
@@ -69,7 +76,8 @@ static SHAPES: LazyLock<Regex> = LazyLock::new(|| {
         (?-u:eyJ[\w-]{8,}\.[\w-]{4,}(?:\.[\w-]*){1,3}
         | gh[opusr]_\w{20,} | github_pat_\w{20,} | glpat-[\w-]{16,} | npm_\w{20,} | pypi-[\w-]{20,}
         | [srp]k_(?:live|test)_\w{8,} | whsec_[\w+/=]{16,} | sk-[\w-]{20,} | xox[abeoprs]-[\w-]{8,} | xapp-[\w-]{8,}
-        | (?:AKIA|ASIA)[A-Z0-9]{16} | AIza[\w-]{30,} | ya29\.[\w-]{16,} | SG\.[\w-]{16,}\.[\w-]{16,})
+        | (?:AKIA|ASIA)[A-Z0-9]{16} | AIza[\w-]{30,} | ya29\.[\w-]{16,} | SG\.[\w-]{16,}\.[\w-]{16,}
+        | \d{8,10}:[\w-]{34,})
         | -----BEGIN\ [A-Z\ ]*PRIVATE\ KEY-----[^-]*(?:-----END\ [A-Z\ ]*PRIVATE\ KEY-----)?",
     )
 });
@@ -82,15 +90,16 @@ static USER: LazyLock<Regex> =
 
 /// `name=value`, `name: value` and `"name": "value"` in text of any kind.
 static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(r#"([A-Za-z_][\w.-]{0,63})(\\?["']?\s*[:=]\s*\\?["']?)([^\s"'&,;<>\\]{3,})"#)
+    pattern(r#"([A-Za-z_][0-9A-Za-z_.-]{0,63})(\\?["']?\s*[:=]\s*\\?["']?)([^\s"'&,;<>\\]{3,})"#)
 });
 
 /// The same where only a quoted value is one, as in a script.
-static QUOTED: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r#"([A-Za-z_][\w.-]{0,63})(["']?\s*[:=]\s*["'`])([^\s"'`<>\\]{3,})"#));
+static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r#"([A-Za-z_][0-9A-Za-z_.-]{0,63})(["']?\s*[:=]\s*["'`])([^\s"'`<>\\]{3,})"#)
+});
 
 static ELEMENT: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r"<([A-Za-z_][\w.:-]{0,63})([^<>]*>)([^<>]{3,})</"));
+    LazyLock::new(|| pattern(r"<([A-Za-z_][0-9A-Za-z_.:-]{0,63})([^<>]*>)([^<>]{3,})</"));
 
 /// `<input name="token" value="...">`, with both in any order.
 static INPUT: LazyLock<Regex> = LazyLock::new(|| pattern(r"<(?:input|meta)\b[^<>]*>"));
@@ -232,6 +241,9 @@ impl Redactor {
             format!("{}{}{}", &found[1], &found[2], self.hide(&found[3]))
         });
         let bearer = bearer.into_owned();
+        if !bearer.contains("://") {
+            return bearer;
+        }
         USER.replace_all(&bearer, |found: &Captures<'_>| {
             format!("{}{}{}", &found[1], self.hide(&found[2]), &found[3])
         })
@@ -276,6 +288,23 @@ impl Redactor {
             }
             ":path" | "referer" | "location" | "content-location" | "origin" | "link"
             | "refresh" => self.url(value),
+            // Browsers cannot set another header here, so a token travels as the name of a protocol.
+            "sec-websocket-protocol" if value.contains(',') => {
+                let carries = value.to_ascii_lowercase();
+                let carries = ["bearer", "token", "auth", "jwt"]
+                    .iter()
+                    .any(|word| carries.contains(word));
+                let parts = value.split(',').map(|part| {
+                    let word = part.trim();
+                    let digits = word.bytes().any(|byte| byte.is_ascii_digit());
+                    if looks_random(word) || carries && digits && word.len() >= SHORTEST {
+                        part.replace(word, &self.hide(word))
+                    } else {
+                        part.to_owned()
+                    }
+                });
+                parts.collect::<Vec<_>>().join(",")
+            }
             _ if lower.starts_with(':') || lower == "sec-websocket-key" => value.to_owned(),
             _ if is_secret_name(&lower, value, Place::Header) => self.hide(value),
             _ => value.to_owned(),
@@ -390,6 +419,9 @@ impl Redactor {
     }
 
     fn pairs(&mut self, pattern: &Regex, text: &str) -> String {
+        if !text.contains([':', '=']) {
+            return text.to_owned();
+        }
         let replaced = pattern.replace_all(text, |found: &Captures<'_>| {
             if is_secret_name(&found[1], &found[3], Place::Text) {
                 format!("{}{}{}", &found[1], &found[2], self.hide(&found[3]))
@@ -430,21 +462,23 @@ impl Redactor {
         let bytes = text.as_bytes();
         let mut out = String::with_capacity(text.len());
         let mut done = 0;
-        // For every open object or list, whether everything in it is secret.
-        let mut open: Vec<bool> = Vec::new();
+        // For every open object or list, whether everything in it is secret, and whether its
+        // `value` is, because of the `name` before it.
+        let mut open: Vec<(bool, bool)> = Vec::new();
+        let is_secret = |name: &str, value: &str, open: &[(bool, bool)]| {
+            is_secret_name(name, value, Place::Text)
+                || name.eq_ignore_ascii_case("value") && open.last().is_some_and(|last| last.1)
+        };
         let mut name: Option<String> = None;
         let mut tokens = Tokens::new(bytes).peekable();
         let mut last = 0;
         while let Some((token, range)) = tokens.next() {
             last = range.end;
-            let inside = open.last().copied().unwrap_or(false);
+            let inside = open.last().is_some_and(|last| last.0);
             match token {
                 Token::Open(_) => {
-                    let secret = name.take().is_some_and(|name| {
-                        is_secret_name(&name, "", Place::Text)
-                            && !name.to_ascii_lowercase().contains("session")
-                    });
-                    open.push(inside || secret);
+                    let secret = name.take().is_some_and(|name| is_secret(&name, "", &open));
+                    open.push((inside || secret, false));
                 }
                 Token::Close(_) => _ = open.pop(),
                 Token::Comma => name = None,
@@ -464,9 +498,15 @@ impl Redactor {
                         }
                         _ => raw.into(),
                     };
+                    let name = name.take();
                     let secret = name
-                        .take()
-                        .is_some_and(|name| is_secret_name(&name, &value, Place::Text));
+                        .as_ref()
+                        .is_some_and(|name| is_secret(name, &value, &open));
+                    if name.is_some_and(|name| matches!(name.as_str(), "name" | "key" | "id"))
+                        && let Some(last) = open.last_mut()
+                    {
+                        last.1 = is_secret_name(&value, "", Place::Text);
+                    }
                     if (inside || secret) && !matches!(raw, "null" | "true" | "false" | "\"\"") {
                         out.push_str(&text[done..range.start]);
                         out.push('"');
@@ -497,8 +537,8 @@ impl Redactor {
             // Damaged or cut off: the rest is searched as text.
             out.push_str(&text[done..last]);
             let rest = &text[last..];
-            let secret = open.last() == Some(&true)
-                || name.is_some_and(|name| is_secret_name(&name, rest, Place::Text));
+            let secret = open.last().is_some_and(|last| last.0)
+                || name.is_some_and(|name| is_secret(&name, rest, &open));
             let hidden = if secret {
                 self.hide(rest)
             } else {
@@ -694,6 +734,28 @@ mod tests {
     }
 
     #[test]
+    fn hides_where_the_name_is_somewhere_else() {
+        let json = r#"[{"name":"password","value":"NvPw8877"},{"name":"color","value":"blue"},{"key":"api_token","value":["ab12"]}]"#;
+        assert_eq!(
+            Redactor::new().json(json),
+            r#"[{"name":"password","value":"[hidden 1]"},{"name":"color","value":"blue"},{"key":"api_token","value":["[hidden 2]"]}]"#
+        );
+        for (value, expected) in [
+            ("chat, superchat2", "chat, superchat2"),
+            ("bearer, wsToken991", "bearer, [hidden 1]"),
+            ("v4.k8s.io, 0123456789abcdef0", "v4.k8s.io, [hidden 1]"),
+        ] {
+            let hidden = Redactor::new().header("Sec-WebSocket-Protocol", value);
+            assert_eq!(hidden, expected);
+        }
+        let telegram = "https://api.test/bot123456789:AAF-9xYzAbCdEfGhIjKlMnOpQrStUvWxYz0/send";
+        assert_eq!(
+            Redactor::new().url(telegram),
+            "https://api.test/bot[hidden 1]/send"
+        );
+    }
+
+    #[test]
     fn hides_in_every_kind_of_text() {
         let hide =
             |media: Media, text: &str| Redactor::new().body(&media, text.as_bytes()).unwrap();
@@ -752,6 +814,87 @@ mod tests {
             Redactor::new().body(&Media::Multipart("b".into()), file.as_bytes()),
             None
         );
+    }
+
+    #[test]
+    fn finds_a_secret_under_every_name_in_every_place() {
+        let names = [
+            "password",
+            "Passwd",
+            "user_password",
+            "newPassword",
+            "passphrase",
+            "pwd",
+            "pin",
+            "otp",
+            "secret",
+            "client_secret",
+            "token",
+            "access_token",
+            "refreshToken",
+            "id-token",
+            "csrf_token",
+            "_csrf",
+            "xsrf",
+            "api_key",
+            "apiKey",
+            "x-api-key",
+            "access_key",
+            "private_key",
+            "signing-key",
+            "credentials",
+            "session",
+            "session_id",
+            "PHPSESSID",
+            "jwt",
+            "bearer",
+            "signature",
+            "sig",
+            "SAMLResponse",
+            "assertion",
+            "auth",
+            "oauth_verifier_token",
+            "authorization",
+            "card_number",
+            "cvv",
+            "cvc",
+            "connection_string",
+        ];
+        let value = "Zq7secretvalue";
+        let mut places = 0;
+        for name in names {
+            let texts = [
+                Redactor::new().header(name, value),
+                Redactor::new().url(&format!("https://a.test/x?a=1&{name}={value}&b=2")),
+                Redactor::new().url(&format!("/x#{name}={value}")),
+                Redactor::new()
+                    .body(&Media::Form, format!("a=1&{name}={value}").as_bytes())
+                    .unwrap(),
+                Redactor::new()
+                    .body(
+                        &Media::Json,
+                        format!("{{\"a\":{{\"{name}\":\"{value}\"}}}}").as_bytes(),
+                    )
+                    .unwrap(),
+                Redactor::new()
+                    .body(
+                        &Media::Json,
+                        format!("{{\"{name}\":[\"{value}\"]}}").as_bytes(),
+                    )
+                    .unwrap(),
+                Redactor::new()
+                    .body(
+                        &Media::Text("html"),
+                        format!("<input name='{name}' value='{value}'>").as_bytes(),
+                    )
+                    .unwrap(),
+            ];
+            for text in texts {
+                assert!(!text.contains(value), "{name}: {text}");
+                places += 1;
+            }
+        }
+        assert_eq!(places, names.len() * 7);
     }
 
     #[test]

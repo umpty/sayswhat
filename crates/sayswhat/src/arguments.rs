@@ -8,7 +8,7 @@ use clap::{Args, Parser, Subcommand};
 use sayswhat_core::filter;
 
 const CODES: &str = "\
-exit codes: 0 done, 1 failed, 2 wrong usage
+exit codes: 0 done, 1 failed, 2 wrong usage, 130 stopped with Ctrl+C
   run and browser end with the code of the program they started, and with 1 when --expect or
   --refuse is not met, or when a file could not be written
 
@@ -34,6 +34,8 @@ pub(crate) enum Command {
     /// The certificate authority for `sayswhat proxy`
     #[command(subcommand)]
     Ca(Ca),
+    /// Put the proxy setting of the system back, when a run of `proxy --system` left it behind
+    Restore,
     /// Write the completions for a shell
     Completions { shell: clap_complete::Shell },
 }
@@ -77,6 +79,9 @@ pub(crate) struct Proxy {
     pub(crate) watch: Watch,
     #[command(flatten)]
     pub(crate) output: Output,
+    /// Set the system to this proxy until it ends, on macOS, Windows and GNOME
+    #[arg(long)]
+    pub(crate) system: bool,
     /// The port to listen on, or 0 for any that is free
     #[arg(long, default_value_t = 8899)]
     pub(crate) port: u16,
@@ -106,12 +111,16 @@ pub(crate) enum Ca {
     },
     /// Show what there is
     Show,
+    /// Make this system trust the certificate
+    Trust,
+    /// Take the certificate off the list of this system
+    Untrust,
     /// Write the certificate without its key, as PEM
     Export {
         /// The file, or - for the output
         file: PathBuf,
     },
-    /// Remove the certificate and its key from this machine
+    /// Take the certificate off the list of this system, and remove it and its key
     Remove,
 }
 
@@ -145,7 +154,7 @@ pub(crate) struct Output {
     /// Write one JSON object per request to a file, or to the output for -
     #[arg(long, value_name = "FILE")]
     pub(crate) json: Option<PathBuf>,
-    /// Leave passwords, tokens and cookies in. The name of a HAR file has to contain "secrets" then
+    /// Leave passwords, tokens and cookies in. The name of a file has to contain "secrets" then
     #[arg(long)]
     pub(crate) with_secrets: bool,
     /// Only requests that fit, such as "host:api status:4xx"

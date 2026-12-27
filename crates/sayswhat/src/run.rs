@@ -1,11 +1,11 @@
 //! Starts a program that uses the proxy and trusts it, without a change to this machine.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
 
 use sayswhat_core::authority::Authority;
+use sayswhat_core::browser;
 use sayswhat_core::filter::Filter;
 use sayswhat_core::proxy::Engine;
 use sayswhat_core::traffic::Traffic;
@@ -75,15 +75,12 @@ pub(crate) async fn run(arguments: &Run) -> Result<u8, Failure> {
 pub(crate) async fn browser(arguments: &Browser) -> Result<u8, Failure> {
     let program = match &arguments.program {
         Some(program) => program.clone(),
-        None => find().ok_or_else(|| {
+        None => browser::find().ok_or_else(|| {
             Failure::new("no Chrome, Chromium, Edge or Brave was found. Name one with --program")
         })?,
     };
-    if let Some(url) = &arguments.url
-        && !["http://", "https://", "about:"]
-            .iter()
-            .any(|scheme| url.starts_with(scheme))
-    {
+    let url = arguments.url.as_deref().unwrap_or("about:blank");
+    if !browser::is_page(url) {
         return Err(Failure::usage(
             &"the page has to start with http:// or https://",
         ));
@@ -92,39 +89,20 @@ pub(crate) async fn browser(arguments: &Browser) -> Result<u8, Failure> {
     let authority = Authority::temporary().map_err(Failure::new)?;
     let key = authority.leaf_key_hash();
     let engine = start(0, authority, &arguments.watch).await?;
-    let profile = TempDir::with_prefix("sayswhat-browser-").map_err(Failure::new)?;
+    let profile = browser::profile().map_err(Failure::new)?;
     let mut command = Command::new(&program);
     command
-        .arg(format!("--user-data-dir={}", profile.path().display()))
-        .arg(format!("--proxy-server=http://{}", engine.address()))
-        // Without this, addresses of this machine would not go through the proxy.
-        .arg("--proxy-bypass-list=<-loopback>")
-        .arg(format!("--ignore-certificate-errors-spki-list={key}"))
-        .args([
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--disable-background-networking",
-        ])
+        .args(browser::arguments(engine.address(), &key, profile.path()))
         .args(&arguments.more)
-        .arg(arguments.url.as_deref().unwrap_or("about:blank"));
+        .arg(url);
     let result = follow(command, &program, &engine, &mut printer).await;
-    remove(profile);
-    result
-}
-
-/// Removes the profile. On Windows its files are in use for a moment after the end.
-fn remove(profile: TempDir) {
-    let path = profile.keep();
-    for _ in 0..20 {
-        if std::fs::remove_dir_all(&path).is_ok() || !path.exists() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    if let Some(left) = browser::remove(profile) {
+        note(&format!(
+            "the empty profile could not be removed: {}",
+            left.display()
+        ));
     }
-    note(&format!(
-        "the empty profile could not be removed: {}",
-        path.display()
-    ));
+    result
 }
 
 async fn follow(
@@ -312,51 +290,43 @@ impl Checks {
                 met = false;
             }
         }
+        // What is gone cannot be checked, and may be what was not to happen.
+        let counts = traffic.counts();
+        if !self.refuse.is_empty() && counts.dropped > 0 {
+            note("not every request could be checked for --refuse. Keep more with --keep");
+            met = false;
+        } else if counts.problem.is_some() && self.refuse.iter().any(|(_, filter)| filter.reads()) {
+            note("not every body could be checked for --refuse, because it was not stored");
+            met = false;
+        }
         met
     }
 }
 
-/// Looks for a browser that takes the options above.
-fn find() -> Option<PathBuf> {
-    let mut places: Vec<PathBuf> = Vec::new();
-    if cfg!(target_os = "macos") {
-        for name in [
-            "Google Chrome",
-            "Chromium",
-            "Microsoft Edge",
-            "Brave Browser",
-        ] {
-            let inside = format!("{name}.app/Contents/MacOS/{name}");
-            places.push(Path::new("/Applications").join(&inside));
-            places.extend(std::env::home_dir().map(|home| home.join("Applications").join(&inside)));
-        }
-    } else if cfg!(windows) {
-        let roots = ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"];
-        for name in [
-            r"Google\Chrome\Application\chrome.exe",
-            r"Chromium\Application\chrome.exe",
-            r"Microsoft\Edge\Application\msedge.exe",
-            r"BraveSoftware\Brave-Browser\Application\brave.exe",
-        ] {
-            places.extend(
-                roots
-                    .iter()
-                    .filter_map(std::env::var_os)
-                    .map(|root| PathBuf::from(root).join(name)),
-            );
-        }
-    } else {
-        let path: OsString = std::env::var_os("PATH").unwrap_or_default();
-        for name in [
-            "google-chrome",
-            "google-chrome-stable",
-            "chromium",
-            "chromium-browser",
-            "microsoft-edge",
-            "brave-browser",
-        ] {
-            places.extend(std::env::split_paths(&path).map(|directory| directory.join(name)));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sayswhat_core::har;
+    use sayswhat_core::traffic::Limits;
+
+    #[test]
+    fn a_request_that_is_forgotten_does_not_count_as_checked() {
+        let directory = tempfile::tempdir().unwrap();
+        let entry = r#"{"startedDateTime":"2026-01-01T00:00:00Z","time":1,"request":{"method":"GET","url":"http://a.test/","headers":[]},"response":{"status":200,"headers":[],"content":{}}}"#;
+        let file = directory.path().join("a.har");
+        let text = format!(r#"{{"log":{{"entries":[{entry},{entry}]}}}}"#);
+        std::fs::write(&file, text).unwrap();
+        for (requests, met) in [(2, true), (1, false)] {
+            let limits = Limits {
+                requests,
+                ..Limits::default()
+            };
+            let traffic = Traffic::new(directory.path().into(), limits);
+            assert_eq!(har::load(&traffic, &file).unwrap().skipped, 0);
+            let refuse = checks(&[], &["status:5xx".into()]).ok().unwrap();
+            assert_eq!(refuse.check(&traffic), met);
+            let expect = checks(&["status:200".into()], &[]).ok().unwrap();
+            assert!(expect.check(&traffic));
         }
     }
-    places.into_iter().find(|place| place.is_file())
 }

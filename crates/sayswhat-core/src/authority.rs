@@ -61,7 +61,7 @@ type Wanted = (String, Vec<Vec<u8>>);
 pub struct Authority {
     certificate: CertificateDer<'static>,
     issuer: Issuer<'static, KeyPair>,
-    leaf: KeyPair,
+    leaf_key: KeyPair,
     configs: Mutex<HashMap<Wanted, Arc<ServerConfig>>>,
 }
 
@@ -154,7 +154,7 @@ impl Authority {
         let authority = Self {
             certificate: certificate.der().clone(),
             issuer: Issuer::new(params, key),
-            leaf: KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?,
+            leaf_key: KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?,
             configs: Mutex::default(),
         };
         Ok((authority, text))
@@ -174,17 +174,25 @@ impl Authority {
         Self::load(directory)?.ok_or_else(|| at(io::ErrorKind::NotFound.into()))
     }
 
-    /// Reads the authority back, or nothing when there is none.
+    /// Reads the authority back, or nothing when there is none. Refuses a key that others can read.
     pub fn load(directory: &Path) -> Result<Option<Self>, AuthorityError> {
+        let path = directory.join(FILE);
+        match is_private(&path) {
+            Ok(true) => Self::load_any(directory),
+            Ok(false) => Err(AuthorityError::Open(path)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(AuthorityError::File(path, error)),
+        }
+    }
+
+    /// The same for one that is about to be removed, whoever can read it.
+    pub fn load_any(directory: &Path) -> Result<Option<Self>, AuthorityError> {
         let path = directory.join(FILE);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(AuthorityError::File(path, error)),
         };
-        if !is_private(&path).map_err(|error| AuthorityError::File(path.clone(), error))? {
-            return Err(AuthorityError::Open(path));
-        }
         let damaged = |why: String| AuthorityError::Damaged(path.clone(), why);
         let certificate = CertificateDer::from_pem_slice(text.as_bytes())
             .map_err(|error| damaged(error.to_string()))?;
@@ -203,7 +211,7 @@ impl Authority {
         Ok(Some(Self {
             certificate,
             issuer,
-            leaf: KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?,
+            leaf_key: KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?,
             configs: Mutex::default(),
         }))
     }
@@ -241,6 +249,16 @@ impl Authority {
         pem(&self.certificate)
     }
 
+    /// The number by which macOS and Windows find a certificate.
+    #[cfg(any(target_os = "macos", windows))]
+    pub(crate) fn sha1(&self) -> String {
+        let print = aws_lc_rs::digest::digest(
+            &aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY,
+            &self.certificate,
+        );
+        hex(print.as_ref(), "")
+    }
+
     pub fn card(&self) -> Result<Card, AuthorityError> {
         let error =
             |_| AuthorityError::Damaged(FILE.into(), "the certificate cannot be read".into());
@@ -269,8 +287,26 @@ impl Authority {
 
     /// The hash of the key of every certificate that is made in this run, as Chromium wants it.
     pub fn leaf_key_hash(&self) -> String {
-        let info = self.leaf.subject_public_key_info();
+        let info = self.leaf_key.subject_public_key_info();
         STANDARD.encode(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &info))
+    }
+
+    /// Makes a certificate for a host.
+    pub(crate) fn leaf(&self, host: &str) -> Result<CertificateDer<'static>, AuthorityError> {
+        let mut params = CertificateParams::new(vec![host.to_owned()])?;
+        params.distinguished_name = DistinguishedName::new();
+        params
+            .distinguished_name
+            .push(DnType::OrganizationName, "sayswhat");
+        params.not_before = (SystemTime::now() - DAY).into();
+        params.not_after = (SystemTime::now() + DAY * 30).into();
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        params.use_authority_key_identifier_extension = true;
+        Ok(params
+            .signed_by(&self.leaf_key, &self.issuer)?
+            .der()
+            .clone())
     }
 
     /// The settings to answer a client as this host, with these versions of HTTP.
@@ -284,23 +320,13 @@ impl Authority {
         if let Some(config) = configs.get(&wanted) {
             return Ok(Arc::clone(config));
         }
-        let mut params = CertificateParams::new(vec![wanted.0.clone()])?;
-        params.distinguished_name = DistinguishedName::new();
-        params
-            .distinguished_name
-            .push(DnType::OrganizationName, "sayswhat");
-        params.not_before = (SystemTime::now() - DAY).into();
-        params.not_after = (SystemTime::now() + DAY * 30).into();
-        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-        params.use_authority_key_identifier_extension = true;
-        let leaf = params.signed_by(&self.leaf, &self.issuer)?;
-        let key = PrivateKeyDer::Pkcs8(self.leaf.serialize_der().into());
+        let leaf = self.leaf(&wanted.0)?;
+        let key = PrivateKeyDer::Pkcs8(self.leaf_key.serialize_der().into());
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut config = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?
             .with_no_client_auth()
-            .with_single_cert(vec![leaf.der().clone(), self.certificate.clone()], key)?;
+            .with_single_cert(vec![leaf, self.certificate.clone()], key)?;
         config.alpn_protocols = versions.to_vec();
         let config = Arc::new(config);
         if configs.len() >= CONFIGS {

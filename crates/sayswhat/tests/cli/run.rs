@@ -75,6 +75,12 @@ fn a_file_with_secrets_has_to_be_called_so() {
     );
     assert_eq!((done.code, done.out.as_str()), (Some(2), ""));
     assert!(done.err.contains("Call it a-with-secrets.har"), "{done:?}");
+    let done = home.run(
+        &["--with-secrets", "--json", wrong.to_str().unwrap()],
+        &url,
+        0,
+    );
+    assert!(done.code == Some(2) && !wrong.exists(), "{done:?}");
     let right = home.path("a-with-secrets.har");
     let done = home.run(
         &["--with-secrets", "--har", right.to_str().unwrap()],
@@ -110,12 +116,46 @@ fn fails_when_an_expectation_is_not_met() {
             "a request fits \"path:/orders\": 200 POST",
         ),
         (&["--expect", "is:nice"], 2, "nice is not one of"),
+        (
+            &["--refuse", "statuz:5xx"],
+            2,
+            "statuz: is not a kind of word",
+        ),
     ] {
         let done = home.run(options, &url, 0);
         assert_eq!(done.code, Some(code), "{done:?}");
         assert!(done.err.contains(part), "{done:?}");
     }
     assert_eq!(home.run(&["--expect", "nothing"], &url, 9).code, Some(9));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_device_or_a_link_stays_what_it_is() {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, server) = (Home::new(), server());
+    let url = format!("http://{server}/x");
+    let (pipe, file, link) = (home.path("pipe"), home.path("file"), home.path("link"));
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let reader = std::thread::spawn({
+        let pipe = pipe.clone();
+        move || read(&pipe)
+    });
+    let done = home.run(&["--har", pipe.to_str().unwrap()], &url, 0);
+    assert_eq!(done.code, Some(0), "{done:?}");
+    assert!(!pipe.is_file() && reader.join().unwrap().contains("\"entries\""));
+
+    std::fs::write(&file, "old").unwrap();
+    std::fs::set_permissions(&file, PermissionsExt::from_mode(0o644)).unwrap();
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    for option in ["--json", "--har"] {
+        let done = home.run(&[option, link.to_str().unwrap()], &url, 0);
+        assert_eq!(done.code, Some(0), "{done:?}");
+        assert!(link.is_symlink() && read(&file).contains("/x"), "{option}");
+        let rights = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(rights & 0o077, 0, "{option}");
+    }
 }
 
 #[test]

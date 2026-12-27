@@ -3,8 +3,9 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-use sayswhat_core::authority::{Authority, Card};
+use sayswhat_core::authority::Authority;
 use sayswhat_core::places::Places;
+use sayswhat_core::trust;
 
 use crate::arguments::Ca;
 use crate::session::closed;
@@ -13,6 +14,11 @@ use crate::{Failure, note};
 pub(crate) fn perform(command: &Ca) -> Result<u8, Failure> {
     let data = Places::of_user().map_err(Failure::new)?.data;
     let none = || Failure::new("there is no certificate. Make one with `sayswhat ca make`");
+    let load = || {
+        Authority::load(&data)
+            .map_err(Failure::new)?
+            .ok_or_else(none)
+    };
     match command {
         Ca::Make { only } => {
             if Authority::load(&data).map_err(Failure::new)?.is_some() {
@@ -21,18 +27,14 @@ pub(crate) fn perform(command: &Ca) -> Result<u8, Failure> {
                 ));
             }
             let authority = Authority::create(&data, only).map_err(Failure::new)?;
-            show(&authority.card().map_err(Failure::new)?, &data)
+            show(&authority, &data)
         }
         Ca::Show => {
-            let authority = Authority::load(&data)
-                .map_err(Failure::new)?
-                .ok_or_else(none)?;
-            show(&authority.card().map_err(Failure::new)?, &data)
+            let authority = load()?;
+            show(&authority, &data)
         }
         Ca::Export { file } => {
-            let authority = Authority::load(&data)
-                .map_err(Failure::new)?
-                .ok_or_else(none)?;
+            let authority = load()?;
             if file == Path::new("-") {
                 io::stdout()
                     .lock()
@@ -43,18 +45,53 @@ pub(crate) fn perform(command: &Ca) -> Result<u8, Failure> {
             }
             Ok(0)
         }
-        Ca::Remove => {
-            if Authority::remove(&data).map_err(Failure::new)? {
-                note("the certificate and its key are gone from this machine");
-            } else {
-                note("there was no certificate");
-            }
+        Ca::Trust => {
+            trust::trust(&load()?, &data).map_err(Failure::new)?;
+            note("this system trusts the certificate");
+            note(ELSEWHERE);
             Ok(0)
         }
+        Ca::Untrust => {
+            trust::distrust(&load()?).map_err(Failure::new)?;
+            note("this system does not trust the certificate");
+            note(ELSEWHERE);
+            Ok(0)
+        }
+        Ca::Remove => remove(&data),
     }
 }
 
-fn show(card: &Card, data: &Path) -> Result<u8, Failure> {
+const ELSEWHERE: &str =
+    "browsers and devices with a list of their own, such as Firefox and phones, were not looked at";
+
+/// The certificate leaves the list first, because it is the way to find it there.
+fn remove(data: &Path) -> Result<u8, Failure> {
+    let known = Authority::load_any(data).map_err(|error| {
+        Failure::new(format!(
+            "{error}. Remove \"sayswhat\" from the list of this system by hand, and then this file"
+        ))
+    })?;
+    let Some(authority) = known else {
+        note("there was no certificate");
+        return Ok(0);
+    };
+    if !trust::places(&authority).map_err(Failure::new)?.is_empty() {
+        trust::distrust(&authority).map_err(Failure::new)?;
+        note("this system does not trust the certificate any more");
+    }
+    Authority::remove(data).map_err(Failure::new)?;
+    note("the certificate and its key are gone from this machine");
+    note(ELSEWHERE);
+    Ok(0)
+}
+
+fn show(authority: &Authority, data: &Path) -> Result<u8, Failure> {
+    let card = authority.card().map_err(Failure::new)?;
+    let here = if trust::is_trusted(authority).map_err(Failure::new)? {
+        "yes"
+    } else {
+        "no"
+    };
     let only = if card.only.is_empty() {
         "every host".to_owned()
     } else {
@@ -66,7 +103,7 @@ fn show(card: &Card, data: &Path) -> Result<u8, Failure> {
         card.until.clone()
     };
     let text = format!(
-        "name         {}\nsha-256      {}\nvalid until  {until}\nvalid for    {only}\nkey          {}\n",
+        "name         {}\nsha-256      {}\nvalid until  {until}\nvalid for    {only}\ntrusted here {here}\nkey          {}\n",
         card.name,
         card.fingerprint,
         Authority::path(data).display()
