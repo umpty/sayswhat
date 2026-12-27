@@ -1,8 +1,8 @@
-UNCOVERED := crates/sayswhat-window/src/.*\.rs$$|crates/sayswhat-core/src/(system|trust)\.rs$$|crates/sayswhat-core/examples/.*\.rs$$
+UNCOVERED := crates.sayswhat-window.src..*\.rs$$|crates.sayswhat-core.src.(system|trust)\.rs$$|crates.sayswhat-core.examples..*\.rs$$
 VERSION ?= 0.1.0
 SYSTEM := $(shell uname -s)
 ARCH := $(shell uname -m)
-NSIS ?= C:/Program Files (x86)/NSIS/makensis.exe
+INNO ?= C:/Program Files (x86)/Inno Setup 6/ISCC.exe
 
 .PHONY: page bundle bundle-macos bundle-linux bundle-windows
 
@@ -54,4 +54,4 @@ bundle-linux:
 
 bundle-windows:
 	for target in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do rustup target add $$target && RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --package sayswhat --package sayswhat-window --target $$target || exit 1; done
-	for arch in x86_64 aarch64; do MSYS_NO_PATHCONV=1 "$(NSIS)" -V2 "-DVERSION=$(VERSION)" "-DFROM=../target/$$arch-pc-windows-msvc/release" "-DRESULT=../dist/sayswhat-window-v$(VERSION)-windows-$$arch.exe" packaging/installer.nsi || exit 1; done
+	for pair in x86_64=x64compatible aarch64=arm64; do arch=$${pair%=*}; MSYS_NO_PATHCONV=1 "$(INNO)" /Qp "/DVERSION=$(VERSION)" "/DARCH=$${pair#*=}" "/DTARGET=$$arch-pc-windows-msvc" "/DRESULT=sayswhat-window-v$(VERSION)-windows-$$arch" packaging/installer.iss || exit 1; done

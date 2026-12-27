@@ -249,8 +249,8 @@ impl Authority {
         pem(&self.certificate)
     }
 
-    /// The number by which Windows finds a certificate.
-    #[cfg(windows)]
+    /// The number by which macOS and Windows find a certificate.
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn sha1(&self) -> String {
         let print = aws_lc_rs::digest::digest(
             &aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY,

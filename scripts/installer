@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Installs the package of `make bundle` on a Windows worker, starts it, and removes it again.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [ "${GITHUB_ACTIONS:-}" != true ]; then
+  echo "this installs a program, and runs on a worker only" >&2
+  exit 2
+fi
+fail() {
+  echo "FAILED: $1" >&2
+  exit 1
+}
+gone() {
+  for _ in $(seq 100); do
+    if [ ! -e "$1" ]; then return 0; fi
+    sleep 0.2
+  done
+  return 1
+}
+export MSYS_NO_PATHCONV=1
+local=$(cygpath "$LOCALAPPDATA")
+place=$local/Programs/sayswhat
+link=$(cygpath "$APPDATA")/Microsoft/Windows/"Start Menu"/Programs/sayswhat.lnk
+key=$local/sayswhat/data/authority.pem
+quiet=(/VERYSILENT /SUPPRESSMSGBOXES /NORESTART)
+
+dist/sayswhat-window-v*-windows-x86_64.exe "${quiet[@]}"
+"$place/sayswhat-window.exe" --check
+[ -e "$link" ] || fail "it is not in the start menu"
+[ -e "$key" ] || fail "there is no key, so its removal proves nothing"
+echo "ok installed"
+
+cp "$key" key.keep
+echo garbage > "$key"
+"$place/unins000.exe" "${quiet[@]}" || true
+sleep 3
+[ -e "$place/sayswhat.exe" ] || fail "it was removed although the certificate could not be"
+echo "ok stays while the certificate cannot be removed"
+
+mv key.keep "$key"
+"$place/unins000.exe" "${quiet[@]}"
+gone "$place/sayswhat.exe" || fail "the program is still there"
+gone "$link" || fail "it is still in the start menu"
+gone "$key" || fail "the key is still there"
+echo "ok removed"

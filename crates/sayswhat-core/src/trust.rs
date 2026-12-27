@@ -93,7 +93,11 @@ mod platform {
 
     /// The ones with our name in the keychains, by their SHA-1.
     pub(super) fn found(authority: &Authority) -> Result<Vec<String>, ListError> {
-        let name = authority.card().map(|card| card.name).unwrap_or_default();
+        // Without a name this would find every certificate there is.
+        let card = authority
+            .card()
+            .map_err(|error| ListError::Check(error.to_string()))?;
+        let name = card.name;
         let words = ["find-certificate", "-a", "-Z", "-c", &name].map(AsRef::as_ref);
         let text = match run(PROGRAM, &words) {
             Err(ListError::Failed(_, why)) if why.contains("could not be found") => {
@@ -101,10 +105,14 @@ mod platform {
             }
             other => other?,
         };
+        // Only this one may be deleted, whatever else has a name like it.
+        let own = authority.sha1();
         let prints = text
             .lines()
-            .filter_map(|line| line.strip_prefix("SHA-1 hash:"));
-        Ok(prints.map(|print| print.trim().to_owned()).collect())
+            .filter_map(|line| line.strip_prefix("SHA-1 hash:"))
+            .map(str::trim)
+            .filter(|print| print.eq_ignore_ascii_case(&own));
+        Ok(prints.map(ToOwned::to_owned).collect())
     }
 }
 

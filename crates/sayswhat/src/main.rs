@@ -107,7 +107,7 @@ async fn perform(command: Command) -> Result<u8, Failure> {
         Command::Restore => {
             let state = Places::of_user().map_err(Failure::new)?.state;
             let text = if system::restore(&state).map_err(Failure::new)? {
-                "the proxy setting of the system is as it was before"
+                "the system does not use this proxy any more"
             } else {
                 "sayswhat left no proxy setting behind"
             };

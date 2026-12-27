@@ -29,6 +29,7 @@ The page is in `ui` and has its own `make check`. Its browser tests talk to the 
 | Command | What it does |
 |---|---|
 | `scripts/systems <directory>` | Trusts a certificate, sets the system proxy, kills the program, and checks that everything comes back. It changes the machine, so it only runs on a worker of GitHub |
+| `scripts/installer` | Installs the package for Windows, starts it and removes it, on a worker of GitHub |
 | `scripts/started` | Starts the window of `make bundle` five times, hidden, and prints the times |
 | `scripts/budgets <path to sayswhat>` | Measures the budgets of the [brief](docs/brief.md#budgets), on Linux |
 | `cargo run --release --package sayswhat-core --example fill` | Measures the list with 100,000 requests |
