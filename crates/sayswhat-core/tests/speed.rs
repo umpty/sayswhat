@@ -3,9 +3,13 @@ use std::time::{Duration, Instant};
 use sayswhat_core::media::Media;
 use sayswhat_core::redact::Redactor;
 
+type Make = fn(usize) -> String;
+
 fn took(media: &Media, text: &str) -> Duration {
     let clock = Instant::now();
-    let hidden = Redactor::new().body(media, text.as_bytes()).unwrap();
+    let hidden = Redactor::new()
+        .body(media, text.as_bytes())
+        .expect("a text");
     let took = clock.elapsed();
     assert!(!hidden.contains("hunter29"));
     took
@@ -15,15 +19,13 @@ fn took(media: &Media, text: &str) -> Duration {
 /// sixteen times as long: 2 MB on one line took half a minute, and 4 MB over a minute.
 #[test]
 fn a_large_body_on_one_line_takes_time_in_proportion() {
-    let cases: [(Media, Box<dyn Fn(usize) -> String>); 2] = [
-        (
-            Media::Text("text"),
-            Box::new(|times| format!("{}password=hunter29", "a:1;".repeat(times * 100_000))),
-        ),
-        (
-            Media::Text("script"),
-            Box::new(|times| format!("{}password:\"hunter29\"", "a:1,".repeat(times * 100_000))),
-        ),
+    let cases: [(Media, Make); 2] = [
+        (Media::Text("text"), |times| {
+            format!("{}password=hunter29", "a:1;".repeat(times * 100_000))
+        }),
+        (Media::Text("script"), |times| {
+            format!("{}password:\"hunter29\"", "a:1,".repeat(times * 100_000))
+        }),
     ];
     for (media, make) in cases {
         let (small, large) = (make(1), make(4));
