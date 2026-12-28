@@ -86,6 +86,8 @@ Measured on 2026-12-27 with the release build in a container with three processo
 
 With the window open on Linux, on a virtual screen without a graphics card, 355,634 requests came in during 25 minutes and none failed. Both parts together used 0.28 of a core, and nothing in the minutes after. The window process stayed at 268 MB from the tenth minute on, and the web view at about 420 MB.
 
+On macOS 27.3 in a virtual Mac with three processors, with the window open: 110,601 requests in 25 minutes (about 74 a second), none failed. All parts together used 0.04 to 0.10 of a core while the requests came and 0 in the five minutes after. The web view stayed at 230 MB from the tenth minute on. The core grew with the requests it keeps, from 103 to 179 MB, which is within the budget for 100,000 requests, and stayed at 179 MB after the traffic stopped.
+
 ## Entry points
 
 See the threats in [architecture.md](architecture.md#threats).
