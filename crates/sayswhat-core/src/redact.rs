@@ -5,7 +5,7 @@
 //! in a place without a name.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 use aho_corasick::{AhoCorasick, MatchKind};
@@ -19,6 +19,12 @@ use crate::media::Media;
 
 /// Shorter values stand in too many places that mean something else.
 const SHORTEST: usize = 6;
+
+/// A value this long is not a word that stands for something else.
+const LONG: usize = 20;
+
+/// A value that looks drawn, to ask whether a name can be one of a secret whatever its value.
+const SAMPLE: &str = "a1b2c3d4e5f6a7b8";
 
 const NAMES: &[&str] = &[
     "password",
@@ -174,6 +180,8 @@ fn is_uuid(value: &str) -> bool {
 #[derive(Debug, Default)]
 pub struct Redactor {
     numbers: HashMap<String, usize>,
+    /// The values that are looked for in every other place too.
+    everywhere: HashSet<String>,
     finder: Option<(AhoCorasick, Vec<usize>)>,
     /// How many values were replaced.
     pub hidden: usize,
@@ -190,7 +198,7 @@ impl Redactor {
         for (value, number) in self
             .numbers
             .iter()
-            .filter(|(value, _)| value.len() >= SHORTEST)
+            .filter(|(value, _)| value.len() >= SHORTEST && self.everywhere.contains(*value))
         {
             patterns.push((value.clone(), *number));
             for other in [percent(value), value.replace('/', "\\/")] {
@@ -207,7 +215,29 @@ impl Redactor {
         self.hidden = 0;
     }
 
+    /// Hides a value that belongs to the name of a secret, wherever else it stands too.
     fn hide(&mut self, value: &str) -> String {
+        let hidden = self.hide_in_place(value);
+        let value = value.trim();
+        if !hidden.is_empty() && hidden != value {
+            self.everywhere.insert(value.to_owned());
+            self.everywhere.insert(unpercent(value));
+        }
+        hidden
+    }
+
+    /// Hides a value in its own place, and elsewhere only when it was drawn and is not a word.
+    fn hide_in_place(&mut self, value: &str) -> String {
+        let hidden = self.number_of(value);
+        let value = value.trim();
+        if hidden != value && (looks_random(value) || value.len() >= LONG) {
+            self.everywhere.insert(value.to_owned());
+            self.everywhere.insert(unpercent(value));
+        }
+        hidden
+    }
+
+    fn number_of(&mut self, value: &str) -> String {
         let value = value.trim();
         if value.is_empty() || value.starts_with("[hidden ") {
             return value.to_owned();
@@ -229,11 +259,19 @@ impl Redactor {
         let mut found = 0;
         if let Some((finder, numbers)) = &self.finder {
             for part in finder.find_iter(text) {
-                out.push_str(&text[at..part.start()]);
-                out.push_str("[hidden ");
-                out.push_str(&numbers[part.pattern().as_usize()].to_string());
-                out.push(']');
-                at = part.end();
+                let (start, end) = (part.start(), part.end());
+                if is_structure(text, start, end) {
+                    continue;
+                }
+                out.push_str(&text[at..start]);
+                let number = numbers[part.pattern().as_usize()];
+                // A bare number in JSON has to stay one value.
+                let bare = text[start..end].bytes().all(|byte| byte.is_ascii_digit())
+                    && follows(&text[..start], b":[,")
+                    && follows_after(&text[end..], b",}]");
+                let quote = if bare { "\"" } else { "" };
+                out.push_str(&format!("{quote}[hidden {number}]{quote}"));
+                at = end;
                 found += 1;
             }
         }
@@ -262,8 +300,8 @@ impl Redactor {
             "cookie" => {
                 let pairs = split_outside_quotes(value).into_iter().map(|pair| {
                     match pair.split_once('=') {
-                        Some((name, value)) => format!("{name}={}", self.hide(value)),
-                        None => self.hide(pair),
+                        Some((name, value)) => format!("{name}={}", self.hide_in_place(value)),
+                        None => self.hide_in_place(pair),
                     }
                 });
                 pairs.collect::<Vec<_>>().join(";")
@@ -272,8 +310,8 @@ impl Redactor {
                 let pair = split_outside_quotes(value)[0];
                 let rest = &value[pair.len()..];
                 match pair.split_once('=') {
-                    Some((name, value)) => format!("{name}={}{rest}", self.hide(value)),
-                    None => format!("{}{rest}", self.hide(pair)),
+                    Some((name, value)) => format!("{name}={}{rest}", self.hide_in_place(value)),
+                    None => format!("{}{rest}", self.hide_in_place(pair)),
                 }
             }
             "authorization" | "proxy-authorization" => {
@@ -315,6 +353,9 @@ impl Redactor {
             _ if is_secret_name(&lower, value, Place::Header) => self.hide(value),
             _ => value.to_owned(),
         };
+        if matches!(lower.as_str(), "host" | ":authority") {
+            return hidden;
+        }
         self.known(&hidden)
     }
 
@@ -431,10 +472,17 @@ impl Redactor {
             return text.to_owned();
         }
         let mut out = String::with_capacity(text.len());
-        let (mut last, mut at) = (0, 0);
-        while let Some(found) = NAME_THEN.captures_at(text, at) {
+        let mut last = 0;
+        for found in NAME_THEN.captures_iter(text) {
             let (name, whole) = (&found[1], found.get(0).map_or(0..0, |whole| whole.range()));
-            at = found.get(1).map_or(text.len(), |name| name.end());
+            // Inside a value that was hidden already.
+            if whole.start < last {
+                continue;
+            }
+            // Most names are no secret, and then the value is not looked for at all.
+            if !is_secret_name(name, SAMPLE, Place::Text) {
+                continue;
+            }
             let Some((start, end, cut)) = value_at(text, whole.end, quoted_only) else {
                 continue;
             };
@@ -445,7 +493,7 @@ impl Redactor {
             {
                 out.push_str(&text[last..start]);
                 out.push_str(&self.hide(value));
-                (last, at) = (end, at.max(end));
+                last = end;
             }
         }
         out.push_str(&text[last..]);
@@ -618,7 +666,8 @@ impl Redactor {
                     open.push(Frame {
                         all: inside || secret || listed,
                         named: false,
-                        after: named.get(objects).copied().unwrap_or(false),
+                        after: named.get(objects).is_some_and(|one| one.0),
+                        pair: named.get(objects).is_some_and(|one| one.1 == 2),
                         kind,
                         before: None,
                     });
@@ -724,6 +773,8 @@ struct Frame {
     named: bool,
     after: bool,
     kind: u8,
+    /// A list of exactly two: a name and its value.
+    pair: bool,
     before: Option<String>,
 }
 
@@ -732,21 +783,25 @@ impl Frame {
     fn names(&self, value: &str) -> bool {
         let before = self.before.as_deref();
         self.kind == b'['
+            && self.pair
             && before.is_some_and(|before| is_secret_name(before, value, Place::Header))
     }
 }
 
 /// For every object in the order it opens, whether it has a `name`, `key` or `id` with the name of
 /// a secret, wherever that stands in it.
-fn named_objects(text: &str) -> Vec<bool> {
-    let mut found = Vec::new();
+fn named_objects(text: &str) -> Vec<(bool, usize)> {
+    let mut found: Vec<(bool, usize)> = Vec::new();
     let mut stack: Vec<usize> = Vec::new();
     let mut key: Option<String> = None;
     let mut tokens = Tokens::new(text.as_bytes()).peekable();
     while let Some((token, range)) = tokens.next() {
         match token {
             Token::Open(_) => {
-                found.push(false);
+                if let Some(parent) = stack.last() {
+                    found[*parent].1 += 1;
+                }
+                found.push((false, 0));
                 stack.push(found.len() - 1);
                 key = None;
             }
@@ -758,17 +813,60 @@ fn named_objects(text: &str) -> Vec<bool> {
                 let decoded = serde_json::from_str::<String>(raw).unwrap_or_default();
                 if token == Token::Text && matches!(tokens.peek(), Some((Token::Colon, _))) {
                     key = Some(decoded);
-                } else if let (Some(key), Some(at)) = (key.take(), stack.last())
-                    && matches!(key.as_str(), "name" | "key" | "id")
-                    && token == Token::Text
-                    && is_secret_name(&decoded, "", Place::Text)
-                {
-                    found[*at] = true;
+                } else if let Some(at) = stack.last() {
+                    found[*at].1 += 1;
+                    if let Some(key) = key.take()
+                        && matches!(key.as_str(), "name" | "key" | "id")
+                        && token == Token::Text
+                        && is_secret_name(&decoded, "", Place::Text)
+                    {
+                        found[*at].0 = true;
+                    }
                 }
             }
         }
     }
     found
+}
+
+/// Whether the last sign before a place, white space left out, is one of these.
+fn follows(before: &str, signs: &[u8]) -> bool {
+    before
+        .trim_end()
+        .bytes()
+        .next_back()
+        .is_some_and(|sign| signs.contains(&sign))
+}
+
+/// Whether the first sign after a place, white space left out, is one of these.
+fn follows_after(after: &str, signs: &[u8]) -> bool {
+    after
+        .trim_start()
+        .bytes()
+        .next()
+        .is_some_and(|sign| signs.contains(&sign))
+}
+
+/// Whether a place is part of the structure of a text and not a value: the scheme, host or port
+/// of an address, or the name of a field. Those are never replaced by value.
+fn is_structure(text: &str, start: usize, end: usize) -> bool {
+    let (before, after) = (&text[..start], &text[end..]);
+    if after.starts_with("://") {
+        return true;
+    }
+    if let Some(at) = before.rfind("://")
+        && !before[at + 3..].contains(|sign: char| {
+            sign.is_whitespace() || matches!(sign, '/' | '?' | '#' | '"' | '\'' | '<' | '>' | '\\')
+        })
+    {
+        return true;
+    }
+    let quoted = ['"', '\''].iter().any(|quote| {
+        before.ends_with(*quote) && after.starts_with(*quote) && follows_after(&after[1..], b":")
+    });
+    let before_name =
+        before.is_empty() || before.ends_with(char::is_whitespace) || follows(before, b"&?{,;<");
+    quoted || before_name && after.starts_with('=')
 }
 
 /// Splits at semicolons that are not inside quotes.
@@ -809,7 +907,6 @@ fn cells(row: &str, delimiter: char) -> Vec<(usize, usize)> {
 /// value is the rest of the line.
 fn value_at(text: &str, at: usize, quoted_only: bool) -> Option<(usize, usize, bool)> {
     let rest = &text[at..];
-    let line = rest.find('\n').unwrap_or(rest.len());
     let escaped = rest.starts_with("\\\"") || rest.starts_with("\\'");
     let open = if escaped {
         2
@@ -847,7 +944,11 @@ fn value_at(text: &str, at: usize, quoted_only: bool) -> Option<(usize, usize, b
     }
     match end {
         Some(end) => Some((at + open, at + open + end, false)),
-        None => (line > open).then_some((at + open, at + line, true)),
+        None => {
+            // Only now is the end of the line needed.
+            let line = rest.find('\n').unwrap_or(rest.len());
+            (line > open).then_some((at + open, at + line, true))
+        }
     }
 }
 
