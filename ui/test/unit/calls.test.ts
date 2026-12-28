@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { calls, imageAddress, Refused } from '../../src/calls.ts';
-import { latest } from '../../src/latest.ts';
+import { calm, latest } from '../../src/latest.ts';
 import * as shape from '../../src/shape.ts';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -129,4 +129,20 @@ test('loses nothing that is asked right at the end', async () => {
   await Promise.resolve();
   await last;
   expect(runs).toBe(2);
+});
+
+test('shows at most one value in a while, and always the last', () => {
+  vi.useFakeTimers();
+  const shown: number[] = [];
+  const show = calm((value: number) => shown.push(value), 1000);
+  for (let at = 0; at < 25; at += 1) {
+    show(at);
+    vi.advanceTimersByTime(100);
+  }
+  expect(shown).toEqual([0, 9, 19]);
+  vi.advanceTimersByTime(5000);
+  expect(shown).toEqual([0, 9, 19, 24]);
+  show(30);
+  expect(shown).toEqual([0, 9, 19, 24, 30]);
+  vi.useRealTimers();
 });
