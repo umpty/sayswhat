@@ -116,22 +116,34 @@ export class List {
   }
 
   async #read(): Promise<void> {
-    const { first, count } = this.#lines.range();
     const filter = this.#filter;
-    const page = await attempt(() => calls.list(filter, this.#column, this.#down, first, count));
+    const ask = ({ first, count }: { readonly first: number; readonly count: number }) =>
+      attempt(() => calls.list(filter, this.#column, this.#down, first, count));
+    let range = this.#lines.range();
+    let page = await ask(range);
     if (page === undefined) {
       return;
     }
     const grew = page.found > this.#lines.total;
     this.#lines.total = page.found;
-    this.#rows = page.rows;
-    this.#first = first;
+    if (grew && this.#follow && this.#column === 'id' && !this.#down) {
+      this.#lines.toEnd();
+      const end = this.#lines.range();
+      if (end.first !== range.first) {
+        range = end;
+        page = await ask(range);
+        if (page === undefined) {
+          return;
+        }
+      }
+    }
+    // What came in since the first answer is for the next time.
+    const rows = page.rows.slice(0, Math.max(0, this.#lines.total - range.first));
+    this.#rows = rows;
+    this.#first = range.first;
     this.#draw();
     this.#listener.loaded(page);
-    if (grew && this.#follow && this.#column === 'id' && !this.#down) {
-      this.element.scrollTop = this.element.scrollHeight;
-    }
-    if (page.searching > 0 || (page.rows.length === 0 && page.found > 0)) {
+    if (page.searching > 0 || (rows.length === 0 && page.found > 0)) {
       this.#lines.redraw();
     }
   }
