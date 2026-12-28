@@ -371,6 +371,10 @@ fn is_ours(pem: &str) -> bool {
 
 /// Takes what the list holds under our name off it, when the key is gone and nothing else can say
 /// which it is. Answers how many there were.
+#[cfg_attr(
+    windows,
+    expect(clippy::unnecessary_wraps, reason = "the other systems can fail here")
+)]
 pub fn remove_strays() -> Result<usize, ListError> {
     #[cfg(windows)]
     {
