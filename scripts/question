@@ -42,6 +42,25 @@ on run {wantedAnswer, givenPassword}
         if not my questionIsOpen() then return seenText
         delay 0.5
       end repeat
+      -- The window is always in the same place, so a click can go to a share of the screen.
+      set seenText to seenText & " / click"
+      tell application "Finder" to set {leftEdge, topEdge, screenWidth, screenHeight} to bounds of window of desktop
+      set middle to round (screenWidth * 0.5)
+      tell application "System Events"
+        if wantedAnswer is "Cancel" then
+          click at {middle, round (screenHeight * 0.551)}
+        else
+          click at {middle, round (screenHeight * 0.447)}
+          delay 0.5
+          keystroke givenPassword
+          delay 0.5
+          click at {middle, round (screenHeight * 0.504)}
+        end if
+      end tell
+      repeat 10 times
+        if not my questionIsOpen() then return seenText
+        delay 0.5
+      end repeat
       error "the question stayed open: " & seenText
     end if
     delay 0.5
