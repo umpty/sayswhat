@@ -22,6 +22,8 @@ use serde::Serialize;
 
 const DAY: Duration = Duration::from_hours(24);
 const FILE: &str = "authority.pem";
+/// The certificate alone, for as long as the system or root has to read it.
+pub(crate) const COPY: &str = "sayswhat.crt";
 const CONFIGS: usize = 4096;
 
 #[derive(Debug, thiserror::Error)]
@@ -223,18 +225,10 @@ impl Authority {
         }
     }
 
-    /// Removes the file, and looks whether it is gone. Answers whether there was one.
+    /// Removes the files, and looks whether they are gone. Answers whether there was a key.
     pub fn remove(directory: &Path) -> Result<bool, AuthorityError> {
-        let path = directory.join(FILE);
-        match fs::remove_file(&path) {
-            Ok(()) if fs::symlink_metadata(&path).is_err() => Ok(true),
-            Ok(()) => Err(AuthorityError::File(
-                path,
-                io::Error::other("still there after it was removed"),
-            )),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(AuthorityError::File(path, error)),
-        }
+        remove_file(directory.join(COPY))?;
+        remove_file(directory.join(FILE))
     }
 
     pub fn path(directory: &Path) -> PathBuf {
@@ -388,6 +382,18 @@ pub(crate) fn day(time: x509_parser::time::ASN1Time) -> String {
 pub(crate) fn hex(bytes: &[u8], between: &str) -> String {
     let pairs: Vec<String> = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
     pairs.join(between)
+}
+
+fn remove_file(path: PathBuf) -> Result<bool, AuthorityError> {
+    match fs::remove_file(&path) {
+        Ok(()) if fs::symlink_metadata(&path).is_err() => Ok(true),
+        Ok(()) => Err(AuthorityError::File(
+            path,
+            io::Error::other("still there after it was removed"),
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(AuthorityError::File(path, error)),
+    }
 }
 
 /// Makes a directory that only its owner can open.

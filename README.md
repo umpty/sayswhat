@@ -153,6 +153,7 @@ sayswhat proxy --network 192.0.2.10 --device 192.0.2.20
 - A program that accepts only the certificate of its own server refuses this one. It is shown as such, and `--skip` lets its traffic go by unseen.
 - HTTP/3 is not used by programs that are set to a proxy.
 - WebSocket messages are shown and cannot be changed.
+- The steps for iPhone, iPad and Android follow their documentation and were not tried on a real device yet.
 - With the system proxy, browsers leave out servers on the same machine.
 - Applications on Android trust an added certificate only when they are built to. Setup has the configuration to copy.
 - No proxy behind another proxy, no client certificates and no names of protobuf fields.

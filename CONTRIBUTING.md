@@ -28,7 +28,8 @@ The page is in `ui` and has its own `make check`. Its browser tests talk to the 
 
 | Command | What it does |
 |---|---|
-| `scripts/systems <directory>` | Trusts a certificate, sets the system proxy, kills the program, and checks that everything comes back. It changes the machine, so it only runs on a worker of GitHub. macOS and Windows ask the user before they trust a certificate, and the worker goes around that question, so that one step is not tested there |
+| `scripts/systems <directory>` | Trusts a certificate, sets the system proxy, kills the program, and checks that everything comes back. It changes the machine, so it only runs on a worker of GitHub. macOS and Windows ask the user before they trust a certificate, and the worker goes around that question |
+| `scripts/question <path to sayswhat>` | Trusts and removes the certificate on macOS, and answers the question of the system with the password of the machine. It only runs in a virtual one |
 | `scripts/installer` | Installs the package for Windows, starts it and removes it, on a worker of GitHub |
 | `scripts/started` | Starts the window of `make bundle` five times, hidden, and prints the times |
 | `scripts/budgets <path to sayswhat>` | Measures the budgets of the [brief](docs/brief.md#budgets), on Linux |

@@ -34,7 +34,22 @@ fn makes_shows_and_removes_the_certificate() {
     assert_eq!(read(&file), text);
     assert!(text.starts_with("-----BEGIN CERTIFICATE-----") && !text.contains("PRIVATE"));
 
+    // Somebody who said no to the system, or was interrupted, leaves this one.
+    let copy = home
+        .path(if cfg!(windows) {
+            "LOCALAPPDATA"
+        } else {
+            "XDG_DATA_HOME"
+        })
+        .join(if cfg!(windows) {
+            "sayswhat/data"
+        } else {
+            "sayswhat"
+        })
+        .join("sayswhat.crt");
+    std::fs::write(&copy, "a certificate").unwrap();
     let removed = home.go(&["ca", "remove"]);
+    assert!(!copy.exists());
     assert_eq!(removed.code, Some(0));
     assert!(removed.err.contains("are gone"), "{removed:?}");
     assert!(

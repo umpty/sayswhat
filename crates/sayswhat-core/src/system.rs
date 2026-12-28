@@ -74,6 +74,12 @@ fn run(program: &str, arguments: &[&str]) -> Result<String, SystemError> {
     } else {
         why.into_owned()
     };
+    // Somebody who says no to a question of the system gets no reason from it.
+    let why = if why.trim().is_empty() {
+        output.status.to_string()
+    } else {
+        why
+    };
     Err(SystemError::Failed(program.into(), why.trim().to_owned()))
 }
 

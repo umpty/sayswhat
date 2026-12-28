@@ -151,9 +151,12 @@ case "$RUNNER_OS" in
     "$program" ca remove
     ;;
   macOS)
-    sudo security remove-trusted-cert -d "$work/ca.pem"
-    sudo security delete-certificate -c "$("$program" ca show | sed -n 's/^name *//p')" /Library/Keychains/System.keychain
-    soon trusted no || fail "still trusted"
+    if "$program" ca remove 2> "$work/words"; then fail "says it is gone while the system trusts it"; fi
+    grep -q "it still trusts the certificate" "$work/words" || { cat "$work/words"; fail "no reason"; }
+    # Only a person can end that trust, see scripts/question. The rest is checked with another one.
+    rm "$data/authority.pem"
+    "$program" ca make > /dev/null
+    "$program" ca export "$work/ca.pem"
     security add-certificates "$work/ca.pem"
     security find-certificate -c sayswhat > /dev/null || fail "it is not in the keychain, so its removal proves nothing"
     "$program" ca remove

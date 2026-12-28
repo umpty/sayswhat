@@ -75,7 +75,7 @@ fn remove(data: &Path) -> Result<u8, Failure> {
         note("there was no certificate");
         return Ok(0);
     };
-    if !trust::places(&authority).map_err(Failure::new)?.is_empty() {
+    if trust::is_left(&authority).map_err(Failure::new)? {
         trust::distrust(&authority).map_err(Failure::new)?;
         note("this system does not trust the certificate any more");
     }

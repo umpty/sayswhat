@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Trusts and removes the certificate as a person does on macOS, who answers the question of the system.
+# For a virtual Mac without System Integrity Protection: PASSWORD=... scripts/question <path to sayswhat>
+set -euo pipefail
+
+if [ "$(sysctl -n kern.hv_vmm_present)" != 1 ]; then
+  echo "this changes the settings of the machine, and runs in a virtual Mac only" >&2
+  exit 2
+fi
+program=$1
+seen=$(mktemp)
+fail() {
+  echo "FAILED: $1" >&2
+  exit 1
+}
+trusted() { "$program" ca show | grep -q "^trusted here $1"; }
+
+# Presses a button in the window of the system, with the password when it is not Cancel.
+answer() {
+  osascript - "$1" "$PASSWORD" >> "$seen" << 'SCRIPT'
+on run {choice, secret}
+  repeat 60 times
+    tell application "System Events"
+      if exists window 1 of process "SecurityAgent" then
+        set parts to entire contents of window 1 of process "SecurityAgent"
+        set shown to ""
+        set target to missing value
+        repeat with part in parts
+          if role of part is "AXStaticText" then set shown to shown & (value of part) & " "
+          if subrole of part is "AXSecureTextField" and choice is not "Cancel" then set value of part to secret
+          if role of part is "AXButton" and name of part is choice then set target to contents of part
+        end repeat
+        if target is not missing value then
+          click target
+          return shown
+        end if
+      end if
+    end tell
+    delay 0.5
+  end repeat
+  error "no question in 30 seconds"
+end run
+SCRIPT
+}
+# Runs a command that makes the system ask, and answers the question.
+asked() {
+  local choice=$1 code=0
+  shift
+  answer "$choice" &
+  local person=$!
+  "$program" "$@" || code=$?
+  wait "$person" || fail "the question was not answered"
+  return $code
+}
+
+"$program" ca make > /dev/null
+if asked Cancel ca trust; then fail "trusted although the answer was no"; fi
+trusted no || fail "trusted although the answer was no"
+echo "ok no is no"
+asked "Update Settings" ca trust
+trusted yes || fail "not trusted"
+echo "ok trusted after the question"
+asked "Update Settings" ca untrust
+trusted no || fail "still trusted"
+echo "ok not trusted any more"
+asked "Update Settings" ca trust
+if asked Cancel ca remove; then fail "says it is gone although the answer was no"; fi
+trusted yes || fail "the key is gone and the system still trusts it"
+echo "ok the key stays when the trust cannot be removed"
+asked "Update Settings" ca remove
+if "$program" ca show 2> /dev/null; then fail "the certificate is still there"; fi
+if security find-certificate -a -c sayswhat | grep -q labl; then fail "it is still in a keychain"; fi
+if security dump-trust-settings 2> /dev/null | grep -q sayswhat; then fail "there is still a trust setting"; fi
+echo "ok nothing is left"
+sort -u "$seen"
