@@ -89,8 +89,19 @@ mod platform {
         // Not every one that is in a keychain is trusted, so only the second step has to work.
         let asked = run(PROGRAM, &["remove-trusted-cert".as_ref(), file.as_os_str()]);
         // It fails too when there was no trust. After a no, the certificate stays where it is.
-        if asked.is_err() && super::is_trusted(authority)? {
-            return asked.map(|_| ());
+        if let Err(error) = asked
+            && super::is_trusted(authority)?
+        {
+            // The trust is on the list of the administrator, which this command does not change.
+            let elsewhere =
+                matches!(&error, ListError::Failed(_, why) if why.contains("could not be found"));
+            return Err(if elsewhere {
+                ListError::Unchanged(
+                    "trusts the certificate for every user, which an administrator has to end",
+                )
+            } else {
+                error
+            });
         }
         for print in found(authority)? {
             run(

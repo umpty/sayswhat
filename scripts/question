@@ -18,28 +18,87 @@ trusted() { "$program" ca show | grep -q "^trusted here $1"; }
 # Presses a button in the window of the system, with the password when it is not Cancel.
 answer() {
   osascript - "$1" "$PASSWORD" >> "$seen" << 'SCRIPT'
-on run {choice, secret}
+on run {wantedAnswer, givenPassword}
   repeat 60 times
-    tell application "System Events"
-      if exists window 1 of process "SecurityAgent" then
-        set parts to entire contents of window 1 of process "SecurityAgent"
-        set shown to ""
-        set target to missing value
-        repeat with part in parts
-          if role of part is "AXStaticText" then set shown to shown & (value of part) & " "
-          if subrole of part is "AXSecureTextField" and choice is not "Cancel" then set value of part to secret
-          if role of part is "AXButton" and name of part is choice then set target to contents of part
-        end repeat
-        if target is not missing value then
-          click target
-          return shown
+    if my questionIsOpen() then
+      delay 1
+      set seenText to my answerWith(wantedAnswer, givenPassword)
+      repeat 10 times
+        if not my questionIsOpen() then return seenText
+        delay 0.5
+      end repeat
+      -- The parts of the window did not listen, so the keyboard has to.
+      set seenText to seenText & " / keyboard"
+      tell application "System Events"
+        if wantedAnswer is "Cancel" then
+          key code 53
+        else
+          keystroke givenPassword
+          delay 0.5
+          key code 36
         end if
-      end if
-    end tell
+      end tell
+      repeat 10 times
+        if not my questionIsOpen() then return seenText
+        delay 0.5
+      end repeat
+      error "the question stayed open: " & seenText
+    end if
     delay 0.5
   end repeat
   error "no question in 30 seconds"
 end run
+
+on questionIsOpen()
+  tell application "System Events"
+    if not (exists process "SecurityAgent") then return false
+    return exists window 1 of process "SecurityAgent"
+  end tell
+end questionIsOpen
+
+-- The buttons have no names here. The one that agrees is above the one that cancels.
+on answerWith(wantedAnswer, givenPassword)
+  set seenText to ""
+  set theField to missing value
+  set theButtons to {}
+  tell application "System Events"
+    set foundItems to entire contents of window 1 of process "SecurityAgent"
+    repeat with oneItem in foundItems
+      try
+        set itemRole to role of oneItem
+        set itemPlace to position of oneItem
+        set seenText to seenText & itemRole & " at " & (item 1 of itemPlace) & "," & (item 2 of itemPlace)
+        try
+          set seenText to seenText & " " & (value of oneItem as text)
+        end try
+        set seenText to seenText & "; "
+        if itemRole is "AXTextField" then set theField to contents of oneItem
+        if itemRole is "AXButton" then
+          if theButtons is {} or (item 2 of itemPlace) > (item 1 of last item of theButtons) then
+            set end of theButtons to {item 2 of itemPlace, contents of oneItem}
+          else
+            set beginning of theButtons to {item 2 of itemPlace, contents of oneItem}
+          end if
+        end if
+      on error problemText
+        set seenText to seenText & "(" & problemText & "); "
+      end try
+    end repeat
+    try
+      if wantedAnswer is "Cancel" then
+        perform action "AXPress" of (item 2 of last item of theButtons)
+      else
+        set focused of theField to true
+        set value of theField to givenPassword
+        delay 0.5
+        perform action "AXPress" of (item 2 of first item of theButtons)
+      end if
+    on error problemText
+      set seenText to seenText & "(" & problemText & ")"
+    end try
+  end tell
+  return seenText
+end answerWith
 SCRIPT
 }
 # Runs a command that makes the system ask, and answers the question.
