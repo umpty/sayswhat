@@ -30,6 +30,10 @@ pub enum SystemError {
     Damaged(PathBuf),
     #[error("another sayswhat that is running has set the system proxy")]
     Busy,
+    #[error(
+        "the proxy setting of {0} could not be put back, because it is not there now. It is put back at the next start of sayswhat, or by `sayswhat restore` when it is there again"
+    )]
+    Left(String),
     #[error("the system did not take over the setting")]
     Ignored,
     #[error(
@@ -84,6 +88,15 @@ fn run(program: &str, arguments: &[&str]) -> Result<String, SystemError> {
 }
 
 #[cfg(any(target_os = "macos", test))]
+const SEPARATOR: char = '\u{1f}';
+
+/// The name of a place on macOS, where a service belongs to a network location.
+#[cfg(any(target_os = "macos", test))]
+fn place_of(service: &str, location: &str) -> String {
+    format!("{service}{SEPARATOR}{location}")
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn services(text: &str) -> Vec<String> {
     // The first line explains the star, which marks a service that is switched off.
     let names = text
@@ -110,22 +123,34 @@ fn automatic(place: &str, text: &str) -> Setting {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{Setting, SystemError, automatic, run, services};
+    use super::{SEPARATOR, Setting, SystemError, automatic, place_of, run, services};
 
     const PROGRAM: &str = "/usr/sbin/networksetup";
 
+    /// A service of another network location is another place, and not there now.
     pub(super) fn read() -> Result<Vec<Setting>, SystemError> {
+        let location = run(PROGRAM, &["-getcurrentlocation"])?;
         let names = services(&run(PROGRAM, &["-listallnetworkservices"])?);
-        let one = |name: &String| Ok(automatic(name, &run(PROGRAM, &["-getautoproxyurl", name])?));
+        let one = |name: &String| {
+            let place = place_of(name, location.trim());
+            Ok(automatic(
+                &place,
+                &run(PROGRAM, &["-getautoproxyurl", name])?,
+            ))
+        };
         names.iter().map(one).collect()
     }
 
     pub(super) fn write(setting: &Setting) -> Result<(), SystemError> {
+        let (service, _) = setting
+            .place
+            .split_once(SEPARATOR)
+            .unwrap_or((&setting.place, ""));
         if !setting.url.is_empty() {
-            run(PROGRAM, &["-setautoproxyurl", &setting.place, &setting.url])?;
+            run(PROGRAM, &["-setautoproxyurl", service, &setting.url])?;
         }
         let state = if setting.on { "on" } else { "off" };
-        run(PROGRAM, &["-setautoproxystate", &setting.place, state])?;
+        run(PROGRAM, &["-setautoproxystate", service, state])?;
         Ok(())
     }
 
@@ -229,6 +254,27 @@ mod platform {
     }
 }
 
+/// What a system lets us read and write. Tests use their own.
+trait Native {
+    fn read(&self) -> Result<Vec<Setting>, SystemError>;
+    fn write(&self, setting: &Setting) -> Result<(), SystemError>;
+    fn is_back(&self, before: &Setting, now: &Setting) -> bool;
+}
+
+struct Real;
+
+impl Native for Real {
+    fn read(&self) -> Result<Vec<Setting>, SystemError> {
+        platform::read()
+    }
+    fn write(&self, setting: &Setting) -> Result<(), SystemError> {
+        platform::write(setting)
+    }
+    fn is_back(&self, before: &Setting, now: &Setting) -> bool {
+        platform::is_back(before, now)
+    }
+}
+
 fn load(path: &Path) -> Result<Option<Journal>, SystemError> {
     let text = match fs::read(path) {
         Ok(text) => text,
@@ -259,18 +305,53 @@ pub fn file_address(proxy: SocketAddr) -> String {
 
 /// Sets the system to this proxy, and keeps what was there before in `state`.
 pub fn set(state: &Path, proxy: SocketAddr) -> Result<(), SystemError> {
+    set_on(&Real, state, proxy)
+}
+
+fn set_on(system: &impl Native, state: &Path, proxy: SocketAddr) -> Result<(), SystemError> {
     let url = file_address(proxy);
     let path = state.join(FILE);
+    let mut carried = Vec::new();
     if let Some(earlier) = load(&path)? {
         if earlier.url != url && answers(&earlier.url) {
             return Err(SystemError::Busy);
         }
-        restore(state)?;
+        match restore_on(system, state) {
+            Err(SystemError::Left(_)) => {
+                let now = system.read()?;
+                let gone = |one: &&Setting| !now.iter().any(|now| now.place == one.place);
+                if let Some(left) = load(&path)? {
+                    carried = left.before.iter().filter(gone).cloned().collect();
+                }
+            }
+            other => {
+                other?;
+            }
+        }
     }
-    let before = platform::read().map_err(|error| match error {
-        SystemError::Start(..) => SystemError::Unknown(url.clone()),
-        other => other,
-    })?;
+    let mut before: Vec<Setting> = system
+        .read()
+        .map_err(|error| match error {
+            SystemError::Start(..) => SystemError::Unknown(url.clone()),
+            other => other,
+        })?
+        .into_iter()
+        .map(|one| {
+            // What an earlier run left is not what the person had.
+            if one.on && is_ours(&one.url) {
+                Setting {
+                    on: false,
+                    url: String::new(),
+                    mode: "none".into(),
+                    ..one
+                }
+            } else {
+                one
+            }
+        })
+        .collect();
+    let carried_places: Vec<String> = carried.iter().map(|one| one.place.clone()).collect();
+    before.extend(carried);
     let journal = Journal {
         version: VERSION,
         url: url.clone(),
@@ -279,35 +360,43 @@ pub fn set(state: &Path, proxy: SocketAddr) -> Result<(), SystemError> {
     let text =
         serde_json::to_vec_pretty(&journal).map_err(|_| SystemError::Damaged(path.clone()))?;
     write_private(&path, &text).map_err(|error| SystemError::File(path.clone(), error))?;
-    for setting in &journal.before {
+    for setting in journal
+        .before
+        .iter()
+        .filter(|one| !carried_places.contains(&one.place))
+    {
         let ours = Setting {
             place: setting.place.clone(),
             on: true,
             url: url.clone(),
             mode: String::new(),
         };
-        if let Err(error) = platform::write(&ours) {
-            _ = restore(state);
+        if let Err(error) = system.write(&ours) {
+            _ = restore_on(system, state);
             return Err(error);
         }
     }
-    if platform::read()?.iter().all(|now| now.on && now.url == url) {
+    if system.read()?.iter().all(|now| now.on && now.url == url) {
         Ok(())
     } else {
-        _ = restore(state);
+        _ = restore_on(system, state);
         Err(SystemError::Ignored)
     }
 }
 
 /// Puts back what was there, where ours still stands. Answers whether there was anything to do.
 pub fn restore(state: &Path) -> Result<bool, SystemError> {
+    restore_on(&Real, state)
+}
+
+fn restore_on(system: &impl Native, state: &Path) -> Result<bool, SystemError> {
     let path = state.join(FILE);
     let Some(journal) = load(&path)? else {
         return Ok(false);
     };
-    for now in platform::read()? {
+    for now in system.read()? {
         // Somebody chose another setting since then, and that one counts.
-        if now.url != journal.url || !now.on {
+        if !now.on || !(now.url == journal.url || is_ours(&now.url)) {
             continue;
         }
         let before = journal
@@ -321,16 +410,29 @@ pub fn restore(state: &Path) -> Result<bool, SystemError> {
             mode: "none".into(),
             ..now
         };
-        platform::write(before.unwrap_or(&off))?;
+        system.write(before.unwrap_or(&off))?;
     }
-    let back = platform::read()?;
-    let ours = back.iter().any(|now| now.on && now.url == journal.url);
+    let back = system.read()?;
+    let ours = back
+        .iter()
+        .any(|now| now.on && (now.url == journal.url || is_ours(&now.url)));
     let same = journal.before.iter().all(|before| {
         let now = back.iter().find(|now| now.place == before.place);
-        now.is_none_or(|now| platform::is_back(before, now) || now.url != journal.url)
+        now.is_none_or(|now| system.is_back(before, now) || !is_ours(&now.url))
     });
     if ours || !same {
         return Err(SystemError::Ignored);
+    }
+    let missing: Vec<&str> = journal
+        .before
+        .iter()
+        .filter(|before| !back.iter().any(|now| now.place == before.place))
+        .map(|before| before.place.as_str())
+        .collect();
+    if !missing.is_empty() {
+        return Err(SystemError::Left(
+            missing.join(", ").replace('\u{1f}', " in "),
+        ));
     }
     fs::remove_file(&path).map_err(|error| SystemError::File(path, error))?;
     Ok(true)
@@ -339,15 +441,27 @@ pub fn restore(state: &Path) -> Result<bool, SystemError> {
 /// Puts back what a run that was killed left behind. A run that still answers keeps its setting.
 pub fn recover(state: &Path) -> Result<bool, SystemError> {
     match load(&state.join(FILE))? {
-        Some(journal) if !answers(&journal.url) => restore(state),
+        // What is still gone is carried to the next run that sets the system.
+        Some(journal) if !answers(&journal.url) => match restore(state) {
+            Err(SystemError::Left(_)) => Ok(false),
+            other => other,
+        },
         _ => Ok(false),
     }
+}
+
+fn is_ours(url: &str) -> bool {
+    let port = url
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|rest| rest.strip_suffix("/proxy.pac"));
+    port.is_some_and(|port| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 /// Whether the system uses this proxy now.
 pub fn is_set(proxy: SocketAddr) -> bool {
     let url = file_address(proxy);
-    platform::read().is_ok_and(|all| all.iter().any(|now| now.on && now.url == url))
+    Real.read()
+        .is_ok_and(|all| all.iter().any(|now| now.on && now.url == url))
 }
 
 /// The argument that makes this program the one that waits, see `guard`.
@@ -427,6 +541,7 @@ mod tests {
         assert_eq!((on.on, on.url.as_str()), (true, "http://a.test/x.pac"));
         let off = automatic("Wi-Fi", "URL: (null)\nEnabled: No\n");
         assert_eq!((off.on, off.url.as_str()), (false, ""));
+        assert_ne!(place_of("Wi-Fi", "Home"), place_of("Wi-Fi", "Work"));
     }
 
     #[test]
@@ -472,5 +587,108 @@ mod tests {
             Err(SystemError::Busy)
         ));
         assert!(!answers("http://127.0.0.1:1/proxy.pac") && !answers("nonsense"));
+    }
+
+    use std::cell::RefCell;
+
+    struct Fake(RefCell<Vec<Setting>>);
+
+    impl Fake {
+        fn new(places: &[(&str, bool, &str)]) -> Self {
+            let all = places.iter().map(|(place, on, url)| Setting {
+                place: (*place).into(),
+                on: *on,
+                url: (*url).into(),
+                mode: String::new(),
+            });
+            Self(RefCell::new(all.collect()))
+        }
+        fn take(&self, place: &str) -> Setting {
+            let mut all = self.0.borrow_mut();
+            let at = all.iter().position(|one| one.place == place).unwrap();
+            all.remove(at)
+        }
+        fn give(&self, setting: Setting) {
+            self.0.borrow_mut().push(setting);
+        }
+        fn get(&self, place: &str) -> Setting {
+            let all = self.0.borrow();
+            all.iter().find(|one| one.place == place).unwrap().clone()
+        }
+    }
+
+    impl Native for Fake {
+        fn read(&self) -> Result<Vec<Setting>, SystemError> {
+            Ok(self.0.borrow().clone())
+        }
+        fn write(&self, setting: &Setting) -> Result<(), SystemError> {
+            let mut all = self.0.borrow_mut();
+            let Some(one) = all.iter_mut().find(|one| one.place == setting.place) else {
+                return Err(SystemError::Failed("fake".into(), "no such place".into()));
+            };
+            one.on = setting.on;
+            if !setting.url.is_empty() {
+                one.url.clone_from(&setting.url);
+            }
+            Ok(())
+        }
+        fn is_back(&self, before: &Setting, now: &Setting) -> bool {
+            now.on == before.on && (now.url == before.url || before.url.is_empty())
+        }
+    }
+
+    fn proxy(port: u16) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], port))
+    }
+
+    #[test]
+    fn a_place_that_is_gone_keeps_the_journal_until_it_is_back() {
+        let state = tempfile::tempdir().unwrap();
+        let fake = Fake::new(&[("Wi-Fi", false, ""), ("Ethernet", false, "")]);
+        set_on(&fake, state.path(), proxy(1)).unwrap();
+        let wifi = fake.take("Wi-Fi");
+        let error = restore_on(&fake, state.path()).unwrap_err();
+        assert!(error.to_string().contains("Wi-Fi"), "{error}");
+        assert!(state.path().join(FILE).exists());
+        assert!(!fake.get("Ethernet").on);
+        fake.give(wifi);
+        assert!(restore_on(&fake, state.path()).unwrap());
+        assert!(!fake.get("Wi-Fi").on);
+        assert!(!state.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn the_next_start_puts_back_what_was_left_and_carries_what_is_still_gone() {
+        let state = tempfile::tempdir().unwrap();
+        let fake = Fake::new(&[("Wi-Fi", true, "http://a.test/x.pac"), ("Dock", false, "")]);
+        set_on(&fake, state.path(), proxy(1)).unwrap();
+        let wifi = fake.take("Wi-Fi");
+        restore_on(&fake, state.path()).unwrap_err();
+        fake.give(Setting {
+            place: "Hub".into(),
+            on: false,
+            url: String::new(),
+            mode: String::new(),
+        });
+        set_on(&fake, state.path(), proxy(2)).unwrap();
+        assert!(fake.get("Hub").on);
+        fake.give(wifi);
+        assert!(restore_on(&fake, state.path()).unwrap());
+        let wifi = fake.get("Wi-Fi");
+        assert!(wifi.on && wifi.url == "http://a.test/x.pac", "{wifi:?}");
+        assert!(!fake.get("Hub").on && !fake.get("Dock").on);
+        assert!(!state.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn an_address_of_our_own_is_never_the_setting_from_before() {
+        let state = tempfile::tempdir().unwrap();
+        let ours = file_address(proxy(8899));
+        let fake = Fake::new(&[("Wi-Fi", true, &ours)]);
+        set_on(&fake, state.path(), proxy(8899)).unwrap();
+        assert!(restore_on(&fake, state.path()).unwrap());
+        assert!(!fake.get("Wi-Fi").on);
+        assert!(is_ours(&ours) && !is_ours("http://127.0.0.1:80/other.pac"));
+        assert!(!is_ours("http://127.0.0.1:x/proxy.pac"));
     }
 }

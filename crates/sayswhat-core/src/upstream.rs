@@ -363,7 +363,16 @@ fn is_local(address: IpAddr, own: SocketAddr) -> bool {
         IpAddr::V4(four) => four.is_link_local(),
         IpAddr::V6(six) => six.is_unicast_link_local(),
     };
-    address.is_loopback() || address.is_unspecified() || link || address == own.ip().to_canonical()
+    address.is_loopback()
+        || address.is_unspecified()
+        || link
+        || address == own.ip().to_canonical()
+        || is_assigned(address)
+}
+
+/// Whether an address belongs to a network card of this machine: only then can a socket have it.
+fn is_assigned(address: IpAddr) -> bool {
+    std::net::UdpSocket::bind((address, 0)).is_ok()
 }
 
 /// Tries the addresses one after the other, each a moment after the last, and takes the first that
@@ -429,6 +438,22 @@ mod tests {
         for far in ["192.0.2.2", "10.0.0.1", "2001:db8::1"] {
             assert!(!is_local(far.parse().unwrap(), own), "{far}");
         }
+    }
+
+    #[test]
+    fn knows_every_address_of_this_machine() {
+        let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") else {
+            return;
+        };
+        // Nothing is sent: the system only picks the address that it would send from.
+        if socket.connect("192.0.2.1:9").is_err() {
+            return;
+        }
+        let Ok(mine) = socket.local_addr() else {
+            return;
+        };
+        let own = at("127.0.0.1:8899");
+        assert!(is_local(mine.ip(), own), "{mine}");
     }
 
     #[tokio::test]

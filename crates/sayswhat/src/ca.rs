@@ -72,6 +72,14 @@ fn remove(data: &Path) -> Result<u8, Failure> {
         ))
     })?;
     let Some(authority) = known else {
+        // The key can be gone while the system still lists the certificate.
+        if trust::remove_strays().map_err(Failure::new)? > 0 {
+            note(
+                "the system listed a certificate of sayswhat without its key, and it is off the list now",
+            );
+            note(ELSEWHERE);
+            return Ok(0);
+        }
         note("there was no certificate");
         return Ok(0);
     };

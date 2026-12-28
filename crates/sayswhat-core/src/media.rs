@@ -79,6 +79,7 @@ impl Media {
             _ if name.ends_with("xml") => "xml",
             _ if name.contains("javascript") || name.contains("ecmascript") => "script",
             "text/event-stream" => "events",
+            "text/csv" | "text/tab-separated-values" => "csv",
             _ => "text",
         })
     }

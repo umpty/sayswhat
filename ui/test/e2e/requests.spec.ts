@@ -14,6 +14,17 @@ test('starts empty, and shows what comes', async ({ page, core }) => {
   await expect(page.getByRole('contentinfo')).toContainText('1 request');
 });
 
+test('Setup stays next to Rules and File when requests are in the list', async ({ page, core }) => {
+  await core.ask('/json?page=1');
+  await expect(page.getByRole('row', { name: '/json?page=1' })).toBeVisible();
+  const bar = page.getByRole('button', { name: 'Setup', exact: true });
+  await expect(bar).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Rules' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'File' })).toBeVisible();
+  await bar.click();
+  await expect(page.getByRole('dialog', { name: 'Setup' })).toBeVisible();
+});
+
 test('shows the request and the answer in every form', async ({ page, core }) => {
   await core.ask(
     '/json?page=1&name=a+b',

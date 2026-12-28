@@ -49,7 +49,6 @@ const empty = el(
     'div',
     { class: 'group' },
     button('Open browser', () => void attempt(calls.browser), 'button main'),
-    button('Setup', () => void showSetup(refreshState)),
   ),
 );
 
@@ -220,6 +219,7 @@ find('bar').append(
   el(
     'div',
     { class: 'group' },
+    button('Setup', () => void showSetup(refreshState)),
     rulesButton,
     file,
     button('Clear', () => void clear()),

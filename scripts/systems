@@ -129,6 +129,46 @@ fi
 [ "$(setting | tail -n 1)" = "$(tail -n 1 <<< "$before")" ] || fail "the setting is not as before: $(setting)"
 ok "restore puts the setting back"
 
+if [ "$RUNNER_OS" = macOS ]; then
+  first=$(networksetup -listallnetworkservices | sed -n 2p)
+  home=$(networksetup -getcurrentlocation)
+  networksetup -createlocation review populate > /dev/null
+  networksetup -switchtolocation "$home" > /dev/null
+  trap 'networksetup -switchtolocation "$home" > /dev/null 2>&1; networksetup -setnetworkserviceenabled "$first" on > /dev/null 2>&1' EXIT
+  for how in location service; do
+    away() {
+      if [ "$how" = location ]; then networksetup -switchtolocation review > /dev/null; else networksetup -setnetworkserviceenabled "$first" off; fi
+    }
+    back() {
+      if [ "$how" = location ]; then networksetup -switchtolocation "$home" > /dev/null; else networksetup -setnetworkserviceenabled "$first" on; fi
+    }
+    start
+    away
+    kill "$proxy"
+    wait "$proxy" || true
+    sleep 1
+    [ -e "$state" ] || fail "the note is gone while the place was not there ($how)"
+    back
+    setting | grep -q "proxy.pac" || fail "the setting is gone, so this proves nothing ($how)"
+    "$program" restore || fail "restore did not put it back ($how)"
+    [ ! -e "$state" ] || fail "the note is still there ($how)"
+    [ "$(setting | tail -n 1)" = "$(tail -n 1 <<< "$before")" ] || fail "the setting is not as before ($how): $(setting)"
+    ok "the setting comes back after a change of $how"
+    start
+    away
+    kill "$proxy"
+    wait "$proxy" || true
+    back
+    start
+    kill "$proxy"
+    wait "$proxy" || true
+    wait_until_back || fail "the note is still there after the second run ($how)"
+    [ "$(setting | tail -n 1)" = "$(tail -n 1 <<< "$before")" ] || fail "the leftover became the setting from before ($how): $(setting)"
+    ok "a leftover of ours is not taken for the setting from before ($how)"
+  done
+  networksetup -deletelocation review > /dev/null
+fi
+
 start
 kill_hard
 another
@@ -149,6 +189,14 @@ case "$RUNNER_OS" in
     sudo bash -c "$(sed -n 's/.*Run this as root: //p' "$work/words")" > /dev/null
     trusted no || fail "still trusted after the printed command"
     "$program" ca remove
+    # The key can be gone while the system still lists the certificate.
+    "$program" ca make > /dev/null
+    sudo --preserve-env=XDG_DATA_HOME "$program" ca trust
+    rm "$data/authority.pem"
+    if "$program" ca remove 2> "$work/words"; then fail "removed without the right to, and without its key"; fi
+    grep -q "Run this as root: rm '/usr/local/share/ca-certificates/sayswhat.crt'" "$work/words" || { cat "$work/words"; fail "no command to run without the key"; }
+    sudo bash -c "$(sed -n 's/.*Run this as root: //p' "$work/words")" > /dev/null
+    [ ! -e /usr/local/share/ca-certificates/sayswhat.crt ] || fail "still listed after the printed command"
     ;;
   macOS)
     if "$program" ca remove 2> "$work/words"; then fail "says it is gone while the system trusts it"; fi
@@ -163,6 +211,15 @@ case "$RUNNER_OS" in
     name=$("$program" ca show | sed -n 's/^name *//p')
     "$program" ca remove
     if security find-certificate -a -c "$name" | grep -q labl; then fail "the certificate is still in a keychain"; fi
+    # Without its key the keychains are still searched by name. The one of the administrator cannot go.
+    "$program" ca make > /dev/null
+    "$program" ca export "$work/ca.pem"
+    security add-certificates "$work/ca.pem"
+    name=$("$program" ca show | sed -n 's/^name *//p')
+    rm "$data/authority.pem"
+    "$program" ca remove || true
+    if security find-certificate -a -c "$name" | grep -q labl; then fail "the certificate without its key is still in a keychain"; fi
+    ok "a certificate without its key leaves the keychain"
     ;;
 esac
 if "$program" ca show 2> /dev/null; then fail "the certificate is still there"; fi

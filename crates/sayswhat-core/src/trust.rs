@@ -112,6 +112,41 @@ mod platform {
         Ok(())
     }
 
+    /// What the keychains hold under our name, whether or not the key is there.
+    pub(super) fn strays() -> Result<usize, ListError> {
+        let words = ["find-certificate", "-a", "-Z", "-p", "-c", "sayswhat"].map(AsRef::as_ref);
+        let text = match run(PROGRAM, &words) {
+            Err(ListError::Failed(_, why)) if why.contains("could not be found") => return Ok(0),
+            other => other?,
+        };
+        let (mut taken, mut first) = (0, None);
+        let ours = super::listed(&text)
+            .into_iter()
+            .filter(|(_, pem)| super::is_ours(pem));
+        for (print, pem) in ours {
+            // One that cannot be removed does not hold up the others.
+            match take_off_one(&print, &pem) {
+                Ok(()) => taken += 1,
+                Err(error) => _ = first.get_or_insert(error),
+            }
+        }
+        first.map_or(Ok(taken), Err)
+    }
+
+    fn take_off_one(print: &str, pem: &str) -> Result<(), ListError> {
+        let directory =
+            tempfile::tempdir().map_err(|error| ListError::File(std::env::temp_dir(), error))?;
+        let file = directory.path().join("sayswhat.crt");
+        std::fs::write(&file, pem).map_err(|error| ListError::File(file.clone(), error))?;
+        // It fails too when there was no trust.
+        _ = run(PROGRAM, &["remove-trusted-cert".as_ref(), file.as_os_str()]);
+        run(
+            PROGRAM,
+            &["delete-certificate", "-Z", print].map(AsRef::as_ref),
+        )
+        .map(|_| ())
+    }
+
     /// The ones with our name in the keychains, by their SHA-1.
     pub(super) fn found(authority: &Authority) -> Result<Vec<String>, ListError> {
         // Without a name this would find every certificate there is.
@@ -249,14 +284,36 @@ mod platform {
         refresh(program, words)
     }
 
+    /// Takes the file off the list. Answers whether it was there.
+    pub(super) fn take_off(place: &Path, program: &str, words: &[&str]) -> Result<bool, ListError> {
+        if place.symlink_metadata().is_err() {
+            return Ok(false);
+        }
+        let command = format!("rm {} && {program} {}", quote(place), words.join(" "));
+        fs::remove_file(place).map_err(|error| denied(error, place, command))?;
+        Ok(true)
+    }
+
     pub(super) fn remove(_: &Path, _: &Authority) -> Result<(), ListError> {
         let (place, program, words) = list()?;
-        if place.symlink_metadata().is_err() {
-            return Ok(());
+        if take_off(&place, program, words)? {
+            refresh(program, words)?;
         }
-        let command = format!("rm {} && {program} {}", quote(&place), words.join(" "));
-        fs::remove_file(&place).map_err(|error| denied(error, &place, command))?;
-        refresh(program, words)
+        Ok(())
+    }
+
+    /// What the list still holds under our name, whether or not the key is there.
+    pub(super) fn strays() -> Result<usize, ListError> {
+        let (place, program, words) = match list() {
+            Ok(found) => found,
+            Err(ListError::Unknown) => return Ok(0),
+            Err(error) => return Err(error),
+        };
+        if !take_off(&place, program, words)? {
+            return Ok(0);
+        }
+        refresh(program, words)?;
+        Ok(1)
     }
 
     pub(super) fn found(_: &Authority) -> Result<Vec<String>, ListError> {
@@ -271,6 +328,61 @@ mod platform {
             .into_iter()
             .collect())
     }
+}
+
+/// The SHA-1 and the text of each certificate in what `security find-certificate -a -Z -p` prints.
+#[cfg(any(target_os = "macos", test))]
+fn listed(text: &str) -> Vec<(String, String)> {
+    let (mut found, mut print, mut pem) = (Vec::new(), String::new(), None::<String>);
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("SHA-1 hash:") {
+            rest.trim().clone_into(&mut print);
+        } else if line.starts_with("-----BEGIN CERTIFICATE-----") {
+            pem = Some(format!("{line}\n"));
+        } else if let Some(block) = pem.as_mut() {
+            block.push_str(line);
+            block.push('\n');
+            if line.starts_with("-----END CERTIFICATE-----") {
+                found.push((std::mem::take(&mut print), std::mem::take(block)));
+                pem = None;
+            }
+        }
+    }
+    found
+}
+
+/// Whether a certificate is a root that this program made, and not just one with a similar name.
+#[cfg(any(target_os = "macos", test))]
+fn is_ours(pem: &str) -> bool {
+    use rustls::pki_types::pem::PemObject;
+    let Ok(der) = CertificateDer::from_pem_slice(pem.as_bytes()) else {
+        return false;
+    };
+    let Ok((_, parsed)) = x509_parser::parse_x509_certificate(&der) else {
+        return false;
+    };
+    let name = parsed
+        .subject()
+        .iter_common_name()
+        .next()
+        .and_then(|name| name.as_str().ok());
+    parsed.subject() == parsed.issuer() && name.is_some_and(|name| name.starts_with("sayswhat "))
+}
+
+/// Takes what the list holds under our name off it, when the key is gone and nothing else can say
+/// which it is. Answers how many there were.
+#[cfg_attr(
+    windows,
+    expect(clippy::unnecessary_wraps, reason = "the other systems can fail here")
+)]
+pub fn remove_strays() -> Result<usize, ListError> {
+    #[cfg(windows)]
+    {
+        // Without the key there is no number to look for, so the list is not searched.
+        Ok(0)
+    }
+    #[cfg(not(windows))]
+    platform::strays()
 }
 
 /// Puts the certificate in a file, which the programs of the systems want.
@@ -314,4 +426,38 @@ pub fn distrust(authority: &Authority) -> Result<(), ListError> {
         return Err(ListError::Unchanged("trusts the certificate"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_only_certificates_that_are_ours_in_what_the_system_prints() {
+        let ours = Authority::temporary().unwrap();
+        let name = ours.card().unwrap().name;
+        let text = format!(
+            "keychain: \"/a\"\nSHA-1 hash: AA11\n{}\nkeychain: \"/b\"\nSHA-1 hash: BB22\n{}",
+            ours.pem(),
+            "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
+        );
+        let all = listed(&text);
+        assert_eq!(all.len(), 2, "{name}");
+        assert_eq!(all[0].0, "AA11");
+        assert!(is_ours(&all[0].1));
+        assert!(!is_ours(&all[1].1));
+        assert!(!is_ours("nonsense"));
+    }
+
+    #[cfg(unix)]
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn takes_a_copy_off_the_list_without_its_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let place = directory.path().join("sayswhat.crt");
+        assert!(!platform::take_off(&place, "update", &[]).unwrap());
+        fs::write(&place, "x").unwrap();
+        assert!(platform::take_off(&place, "update", &[]).unwrap());
+        assert!(!place.exists());
+    }
 }
