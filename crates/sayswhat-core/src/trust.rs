@@ -196,11 +196,6 @@ mod platform {
         Ok(())
     }
 
-    /// Without the key there is no number to look for, so the list is not searched.
-    pub(super) fn strays() -> Result<usize, ListError> {
-        Ok(0)
-    }
-
     pub(super) fn found(authority: &Authority) -> Result<Vec<String>, ListError> {
         let print = authority.sha1();
         let words = ["-user", "-store", "Root", &print].map(AsRef::as_ref);
@@ -377,6 +372,12 @@ fn is_ours(pem: &str) -> bool {
 /// Takes what the list holds under our name off it, when the key is gone and nothing else can say
 /// which it is. Answers how many there were.
 pub fn remove_strays() -> Result<usize, ListError> {
+    #[cfg(windows)]
+    {
+        // Without the key there is no number to look for, so the list is not searched.
+        Ok(0)
+    }
+    #[cfg(not(windows))]
     platform::strays()
 }
 

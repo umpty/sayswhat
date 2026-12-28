@@ -1314,7 +1314,7 @@ mod tests {
             (Media::Text("text"), "mot_de_passe: SECl2", vec!["SECl2"]),
             (
                 Media::Text("text"),
-                "contrase\u{f1}a=SECl3&clave=SECl4",
+                "contra\u{73}e\u{f1}a=SECl3&clave=SECl4",
                 vec!["SECl3", "SECl4"],
             ),
             (Media::Text("text"), "contrasena: SECl5", vec!["SECl5"]),
