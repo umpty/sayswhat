@@ -359,7 +359,7 @@ impl Session {
             )));
         }
         let old = self.engine.authority();
-        if !trust::places(&old).map_err(refused)?.is_empty() {
+        if trust::is_left(&old).map_err(refused)? {
             trust::distrust(&old).map_err(refused)?;
         }
         Authority::remove(&self.places.data).map_err(refused)?;

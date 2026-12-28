@@ -114,6 +114,26 @@ test('scrolls through a long body, and finds a line', async ({ page, core }) => 
   await expect(find).toHaveAttribute('aria-invalid', 'true');
 });
 
+test('follows steady traffic without drawing all the time', async ({ page, core }) => {
+  let asked = 0;
+  page.on('request', (request) => {
+    asked += request.url().endsWith('/call/list') ? 1 : 0;
+  });
+  await core.ask('/first');
+  await expect(page.getByRole('row', { name: '/first' })).toBeVisible();
+  asked = 0;
+  const end = Date.now() + 4000;
+  let sent = 0;
+  while (Date.now() < end) {
+    sent += 5;
+    await Promise.all(Array.from({ length: 5 }, () => core.ask('/again')));
+  }
+  expect(sent).toBeGreaterThan(100);
+  expect(asked).toBeLessThan(25);
+  await core.ask('/last');
+  await expect(page.getByRole('row', { name: '/last' })).toBeInViewport();
+});
+
 test('searches, sorts and clears', async ({ page, core }) => {
   for (const path of ['/json', '/missing', '/broken', '/other']) {
     await core.ask(path);

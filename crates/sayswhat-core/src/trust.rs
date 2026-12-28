@@ -45,6 +45,12 @@ fn run(program: &str, arguments: &[&std::ffi::OsStr]) -> Result<String, ListErro
     } else {
         why.into_owned()
     };
+    // Somebody who says no to a question of the system gets no reason from it.
+    let why = if why.trim().is_empty() {
+        output.status.to_string()
+    } else {
+        why
+    };
     Err(ListError::Failed(program.into(), why.trim().to_owned()))
 }
 
@@ -81,7 +87,22 @@ mod platform {
 
     pub(super) fn remove(file: &Path, authority: &Authority) -> Result<(), ListError> {
         // Not every one that is in a keychain is trusted, so only the second step has to work.
-        _ = run(PROGRAM, &["remove-trusted-cert".as_ref(), file.as_os_str()]);
+        let asked = run(PROGRAM, &["remove-trusted-cert".as_ref(), file.as_os_str()]);
+        // It fails too when there was no trust. After a no, the certificate stays where it is.
+        if let Err(error) = asked
+            && super::is_trusted(authority)?
+        {
+            // The trust is on the list of the administrator, which this command does not change.
+            let elsewhere =
+                matches!(&error, ListError::Failed(_, why) if why.contains("could not be found"));
+            return Err(if elsewhere {
+                ListError::Unchanged(
+                    "trusts the certificate for every user, which an administrator has to end",
+                )
+            } else {
+                error
+            });
+        }
         for print in found(authority)? {
             run(
                 PROGRAM,
@@ -267,7 +288,7 @@ fn with_file<T>(
 /// Makes this system trust the authority, and looks whether it does.
 pub fn trust(authority: &Authority, home: &Path) -> Result<(), ListError> {
     // Commands for root name a file that is still there when they are run.
-    let kept = home.join("sayswhat.crt");
+    let kept = home.join(crate::authority::COPY);
     fs::write(&kept, authority.pem()).map_err(|error| ListError::File(kept.clone(), error))?;
     platform::add(&kept, authority)?;
     _ = fs::remove_file(&kept);
@@ -276,6 +297,11 @@ pub fn trust(authority: &Authority, home: &Path) -> Result<(), ListError> {
     } else {
         Err(ListError::Unchanged("does not trust the certificate"))
     }
+}
+
+/// Whether there is something to take off the list. A system can trust what is not in it any more.
+pub fn is_left(authority: &Authority) -> Result<bool, ListError> {
+    Ok(!platform::found(authority)?.is_empty() || is_trusted(authority)?)
 }
 
 /// Takes the authority off the list, and looks whether it is gone.
@@ -288,9 +314,4 @@ pub fn distrust(authority: &Authority) -> Result<(), ListError> {
         return Err(ListError::Unchanged("trusts the certificate"));
     }
     Ok(())
-}
-
-/// Where the certificate still is on this system. Browsers with a list of their own are not looked at.
-pub fn places(authority: &Authority) -> Result<Vec<String>, ListError> {
-    platform::found(authority)
 }

@@ -1,6 +1,7 @@
 import { ruleFor } from '../actions.ts';
 import { calls, type Exchange, type Page, type Row, type Status } from '../calls.ts';
 import { count } from '../format.ts';
+import { calm } from '../latest.ts';
 import { hasWord, toggleWord } from '../search.ts';
 import { Detail } from './detail.ts';
 import { button, el, find, input } from './dom.ts';
@@ -12,6 +13,9 @@ import { showRules } from './rules.ts';
 import { showSetup } from './setup.ts';
 
 const pause = 150;
+/** Between two looks while requests keep coming. The first one after a silence is shown at once. */
+const steady = 400;
+const silence = 1500;
 const quick = [
   ['is:error', 'Errors'],
   ['type:json', 'JSON'],
@@ -100,6 +104,10 @@ async function tryFilter(text: string): Promise<void> {
   }
 }
 
+const showCount = calm((text: string) => {
+  foot.textContent = text;
+}, 1000);
+
 function showCounts(page: Page): void {
   const { requests, dropped, problem } = page.counts;
   const all = `${count(requests)} ${requests === 1 ? 'request' : 'requests'}`;
@@ -110,7 +118,7 @@ function showCounts(page: Page): void {
   if (dropped > 0) {
     parts.push(`${count(dropped)} older forgotten`);
   }
-  foot.textContent = parts.join(', ');
+  showCount(parts.join(', '));
   trouble.textContent = problem ?? '';
 }
 
@@ -248,6 +256,7 @@ function sleep(time: number): Promise<void> {
 async function follow(): Promise<void> {
   let revision = 0;
   let wait = pause;
+  let last = Number.NEGATIVE_INFINITY;
   for (;;) {
     try {
       const counts = await calls.wait(revision);
@@ -256,6 +265,11 @@ async function follow(): Promise<void> {
         await list.refresh();
         detail.refresh();
         showState(await calls.state());
+        const before = last;
+        last = performance.now();
+        if (last - before < silence) {
+          await sleep(steady);
+        }
       }
       wait = pause;
     } catch {

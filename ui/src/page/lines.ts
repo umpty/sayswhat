@@ -11,6 +11,7 @@ export class Lines {
   #line = 20;
   #total = 0;
   #waiting = false;
+  #end: number | undefined;
 
   /** `above` is what stays over the lines at the top of the box. */
   constructor(box: HTMLElement, part: HTMLElement, draw: () => void, above?: HTMLElement) {
@@ -20,7 +21,18 @@ export class Lines {
     this.#draw = draw;
     this.#space = el('div', { class: 'space' }, part);
     box.append(this.#space);
-    box.addEventListener('scroll', () => this.redraw(), { passive: true });
+    box.addEventListener(
+      'scroll',
+      () => {
+        // Who went to the end draws what is there. Drawing for that again would never stop while
+        // lines come in.
+        if (box.scrollTop !== this.#end) {
+          this.redraw();
+        }
+        this.#end = undefined;
+      },
+      { passive: true },
+    );
     new ResizeObserver(() => this.redraw()).observe(box);
   }
 
@@ -59,6 +71,14 @@ export class Lines {
     this.#space.style.height = `${height}px`;
     this.#part.style.transform = `translateY(${height < this.#total * this.#line ? top : first * this.#line}px)`;
     this.#part.replaceChildren(...rows);
+  }
+
+  /** Goes to the end without drawing. */
+  toEnd(): void {
+    this.#space.style.height = `${visible(this.#total, this.#line, 0, 0).height}px`;
+    const before = this.box.scrollTop;
+    this.box.scrollTop = this.box.scrollHeight;
+    this.#end = this.box.scrollTop === before ? undefined : this.box.scrollTop;
   }
 
   show(at: number): void {
