@@ -52,11 +52,13 @@ fn makes_shows_and_removes_the_certificate() {
     assert!(!copy.exists());
     assert_eq!(removed.code, Some(0));
     assert!(removed.err.contains("are gone"), "{removed:?}");
-    assert!(
-        home.go(&["ca", "remove"])
-            .err
-            .contains("there was no certificate")
-    );
+    let said = home.go(&["ca", "remove"]).err;
+    let nothing = if cfg!(any(target_os = "macos", windows)) {
+        "there was no key"
+    } else {
+        "there was no certificate"
+    };
+    assert!(said.contains(nothing), "{said}");
     assert_eq!(home.go(&["ca", "export", "-"]).code, Some(1));
     assert_eq!(home.go(&["ca", "make", "--only", "*.test"]).code, Some(1));
 }

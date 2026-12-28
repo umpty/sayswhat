@@ -138,8 +138,12 @@ mod platform {
             tempfile::tempdir().map_err(|error| ListError::File(std::env::temp_dir(), error))?;
         let file = directory.path().join("sayswhat.crt");
         std::fs::write(&file, pem).map_err(|error| ListError::File(file.clone(), error))?;
-        // It fails too when there was no trust.
-        _ = run(PROGRAM, &["remove-trusted-cert".as_ref(), file.as_os_str()]);
+        // It fails too when there was no trust, but not when the person said no.
+        match run(PROGRAM, &["remove-trusted-cert".as_ref(), file.as_os_str()]) {
+            Err(ListError::Failed(_, why)) if why.contains("could not be found") => {}
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
         run(
             PROGRAM,
             &["delete-certificate", "-Z", print].map(AsRef::as_ref),

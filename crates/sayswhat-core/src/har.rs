@@ -663,7 +663,7 @@ mod tests {
 
     fn fill(traffic: &Traffic) -> u64 {
         let id = traffic.begin(begin("/x?token=abc123secret&page=2"));
-        let asked = traffic.store(b"POST /x?token=abc123secret&page=2 HTTP/1.1\r\nCookie: sid=cookie-secret\r\nA: b\r\n\r\n");
+        let asked = traffic.store(b"POST /x?token=abc123secret&page=2 HTTP/1.1\r\nCookie: sid=cookie-secret-4f9a1c0be2d3\r\nA: b\r\n\r\n");
         let answered =
             traffic.store(b"HTTP/1.1 201 Made\r\nContent-Type: application/json\r\n\r\n");
         traffic.append(id, br#"{"password":"body-secret"}"#, |row| {
@@ -671,7 +671,7 @@ mod tests {
         });
         traffic.append(
             id,
-            br#"{"echo":"cookie-secret body-secret abc123secret"}"#,
+            br#"{"echo":"cookie-secret-4f9a1c0be2d3 body-secret abc123secret"}"#,
             |row| Some(&mut row.answer.body),
         );
         traffic.update(id, |row| {

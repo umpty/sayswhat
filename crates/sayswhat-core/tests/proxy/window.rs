@@ -375,3 +375,52 @@ async fn a_held_request_never_goes_to_another_server() {
     assert_eq!(read_until(&mut stream, b"]}").await, ANSWER);
     assert!(server.seen()[0].starts_with(b"POST /other HTTP/1.1"));
 }
+
+#[tokio::test]
+async fn what_sayswhat_writes_it_can_read_again() {
+    let page: &'static [u8] = Box::leak(
+        br#"{"visit":1798477349,"code":"export default function","site":"www.example.com","required":["email","password","username"],"username":"ann"}"#
+            .to_vec()
+            .into_boxed_slice(),
+    );
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        page.len()
+    );
+    let answer: &'static [u8] = Box::leak([head.as_bytes(), page].concat().into_boxed_slice());
+    let server = Server::start(false, b"\r\n\r\n", answer, After::Close).await;
+    let desk = desk().await;
+    for cookie in [
+        "site=localhost; lang=example; theme=default; visit=1798477349",
+        "password=localhost; token=example",
+        "none=1",
+    ] {
+        let request = format!(
+            "GET /a?next=http://www.example.com/x HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n\r\n"
+        );
+        talk(
+            desk.proxy.tunnel("localhost", server.port()).await,
+            request.as_bytes(),
+        )
+        .await;
+    }
+    let file = desk.home.path().join("export.har");
+    let written = desk.session.save_har(&file, "", Secrets::Hide).unwrap();
+    assert_eq!(written.requests, 3);
+    let loaded = desk.session.load_har(&file).unwrap();
+    assert_eq!((loaded.requests, loaded.skipped), (3, 0));
+    let text = std::fs::read_to_string(&file).unwrap();
+    for kept in [
+        "http://localhost:",
+        "www.example.com",
+        "export default function",
+        "\"username\":\"ann\"",
+        "\"required\":[\"email\",\"password\",\"username\"]",
+        "\"visit\":",
+    ] {
+        assert!(
+            text.contains(kept.replace('"', "\\\"").as_str()) || text.contains(kept),
+            "{kept}"
+        );
+    }
+}

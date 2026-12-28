@@ -19,7 +19,7 @@ use crate::media::{Media, UNPACKED, unpack};
 use crate::places::Places;
 use crate::proxy::{Edited, Engine, Release, Repeat, Scope};
 use crate::rules::{Rule, Rules};
-use crate::system::{self, Hold};
+use crate::system::Hold;
 use crate::text::{visible, visible_bytes};
 use crate::traffic::{Exchange, Kind, Message, Side, Source, State, Traffic, Version};
 use crate::trust;
@@ -235,7 +235,6 @@ impl Session {
             browser: Mutex::default(),
             views: Mutex::default(),
         };
-        system::recover(&session.places.state).map_err(refused)?;
         let path = session.rules_file();
         if path.exists() {
             session

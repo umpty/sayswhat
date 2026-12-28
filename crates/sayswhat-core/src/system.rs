@@ -154,6 +154,14 @@ mod platform {
         Ok(())
     }
 
+    pub(super) fn is_lost(setting: &Setting) -> bool {
+        let Some((_, location)) = setting.place.split_once(SEPARATOR) else {
+            return false;
+        };
+        run(PROGRAM, &["-listlocations"])
+            .is_ok_and(|text| !text.lines().any(|line| line.trim() == location))
+    }
+
     /// The address cannot be emptied, only switched off, so ours stays there without effect.
     pub(super) fn is_back(before: &Setting, now: &Setting) -> bool {
         now.on == before.on && (now.url == before.url || before.url.is_empty())
@@ -210,6 +218,10 @@ mod platform {
     pub(super) fn is_back(before: &Setting, now: &Setting) -> bool {
         before == now
     }
+
+    pub(super) fn is_lost(_: &Setting) -> bool {
+        false
+    }
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -252,6 +264,10 @@ mod platform {
     pub(super) fn is_back(before: &Setting, now: &Setting) -> bool {
         before == now
     }
+
+    pub(super) fn is_lost(_: &Setting) -> bool {
+        false
+    }
 }
 
 /// What a system lets us read and write. Tests use their own.
@@ -259,6 +275,8 @@ trait Native {
     fn read(&self) -> Result<Vec<Setting>, SystemError>;
     fn write(&self, setting: &Setting) -> Result<(), SystemError>;
     fn is_back(&self, before: &Setting, now: &Setting) -> bool;
+    /// Whether a place is gone for good, as when its network location was deleted.
+    fn is_lost(&self, place: &Setting) -> bool;
 }
 
 struct Real;
@@ -272,6 +290,9 @@ impl Native for Real {
     }
     fn is_back(&self, before: &Setting, now: &Setting) -> bool {
         platform::is_back(before, now)
+    }
+    fn is_lost(&self, place: &Setting) -> bool {
+        platform::is_lost(place)
     }
 }
 
@@ -319,7 +340,9 @@ fn set_on(system: &impl Native, state: &Path, proxy: SocketAddr) -> Result<(), S
         match restore_on(system, state) {
             Err(SystemError::Left(_)) => {
                 let now = system.read()?;
-                let gone = |one: &&Setting| !now.iter().any(|now| now.place == one.place);
+                let gone = |one: &&Setting| {
+                    !now.iter().any(|now| now.place == one.place) && !system.is_lost(one)
+                };
                 if let Some(left) = load(&path)? {
                     carried = left.before.iter().filter(gone).cloned().collect();
                 }
@@ -426,7 +449,9 @@ fn restore_on(system: &impl Native, state: &Path) -> Result<bool, SystemError> {
     let missing: Vec<&str> = journal
         .before
         .iter()
-        .filter(|before| !back.iter().any(|now| now.place == before.place))
+        .filter(|before| {
+            !back.iter().any(|now| now.place == before.place) && !system.is_lost(before)
+        })
         .map(|before| before.place.as_str())
         .collect();
     if !missing.is_empty() {
@@ -591,7 +616,7 @@ mod tests {
 
     use std::cell::RefCell;
 
-    struct Fake(RefCell<Vec<Setting>>);
+    struct Fake(RefCell<Vec<Setting>>, RefCell<Vec<String>>);
 
     impl Fake {
         fn new(places: &[(&str, bool, &str)]) -> Self {
@@ -601,7 +626,7 @@ mod tests {
                 url: (*url).into(),
                 mode: String::new(),
             });
-            Self(RefCell::new(all.collect()))
+            Self(RefCell::new(all.collect()), RefCell::default())
         }
         fn take(&self, place: &str) -> Setting {
             let mut all = self.0.borrow_mut();
@@ -634,6 +659,9 @@ mod tests {
         }
         fn is_back(&self, before: &Setting, now: &Setting) -> bool {
             now.on == before.on && (now.url == before.url || before.url.is_empty())
+        }
+        fn is_lost(&self, place: &Setting) -> bool {
+            self.1.borrow().contains(&place.place)
         }
     }
 
@@ -678,6 +706,19 @@ mod tests {
         assert!(wifi.on && wifi.url == "http://a.test/x.pac", "{wifi:?}");
         assert!(!fake.get("Hub").on && !fake.get("Dock").on);
         assert!(!state.path().join(FILE).exists());
+    }
+
+    #[test]
+    fn a_place_that_is_gone_for_good_is_dropped() {
+        let state = tempfile::tempdir().unwrap();
+        let fake = Fake::new(&[("Wi-Fi", false, ""), ("Ethernet", false, "")]);
+        set_on(&fake, state.path(), proxy(1)).unwrap();
+        fake.take("Wi-Fi");
+        restore_on(&fake, state.path()).unwrap_err();
+        fake.1.borrow_mut().push("Wi-Fi".into());
+        assert!(restore_on(&fake, state.path()).unwrap());
+        assert!(!state.path().join(FILE).exists());
+        set_on(&fake, state.path(), proxy(1)).unwrap();
     }
 
     #[test]

@@ -96,6 +96,8 @@ async fn engine(places: Places) -> Result<Session, Failure> {
         scope: Scope::default(),
         trust: Vec::new(),
     };
+    // Before the proxy listens: what an earlier run left behind points at this very address.
+    system::recover(&places.state)?;
     let authority = || Authority::load_or_create(&places.data);
     let engine = match Engine::start(PORT, authority()?, options()).await {
         // Another program has the port, or another window of this one.
