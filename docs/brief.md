@@ -82,7 +82,9 @@ Stored are the certificate authority, the rules and the settings, each in a file
 | Idle | no processor time | `scripts/budgets` |
 | Download of the command | under 8 MB | the release |
 
-Measured on 2026-12-27 with the release build in a container with three processors on an Apple M4 Max, with other work on the machine: start of the command 0.5 ms, 0.06 ms more per request, 10.5 MB of memory during a body of 2 GB, 103 MB with 100,000 requests, 16,700 requests per second, 24 ms for a filter over 100,000 requests and 103 ms for a search in all their bodies. `scripts/started` measures the start of the window on a worker for each system.
+Measured on 2026-12-27 with the release build in a container with three processors on an Apple M4 Max, with other work on the machine: start of the command 0.5 ms, 0.06 ms more per request, 10.5 MB of memory during a body of 2 GB, 103 MB with 100,000 requests, 16,700 requests per second, 24 ms for a filter over 100,000 requests and 103 ms for a search in all their bodies. The window opens in 0.25 s on a Linux worker and in 0.53 s on a Windows worker. On macOS it took 2.2 to 2.9 s on a Mac with a load of 45, of which 0.25 s are ours and the rest is the system making the window and its web process. That is over the budget, and was not measured on a quiet Mac yet.
+
+With the window open on Linux, on a virtual screen without a graphics card, 355,634 requests came in during 25 minutes and none failed. Both parts together used 0.28 of a core, and nothing in the minutes after. The window process stayed at 268 MB from the tenth minute on, and the web view at about 420 MB.
 
 ## Entry points
 
