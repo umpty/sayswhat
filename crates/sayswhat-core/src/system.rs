@@ -88,6 +88,15 @@ fn run(program: &str, arguments: &[&str]) -> Result<String, SystemError> {
 }
 
 #[cfg(any(target_os = "macos", test))]
+const SEPARATOR: char = '\u{1f}';
+
+/// The name of a place on macOS, where a service belongs to a network location.
+#[cfg(any(target_os = "macos", test))]
+fn place_of(service: &str, location: &str) -> String {
+    format!("{service}{SEPARATOR}{location}")
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn services(text: &str) -> Vec<String> {
     // The first line explains the star, which marks a service that is switched off.
     let names = text
@@ -114,22 +123,34 @@ fn automatic(place: &str, text: &str) -> Setting {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{Setting, SystemError, automatic, run, services};
+    use super::{SEPARATOR, Setting, SystemError, automatic, place_of, run, services};
 
     const PROGRAM: &str = "/usr/sbin/networksetup";
 
+    /// A service of another network location is another place, and not there now.
     pub(super) fn read() -> Result<Vec<Setting>, SystemError> {
+        let location = run(PROGRAM, &["-getcurrentlocation"])?;
         let names = services(&run(PROGRAM, &["-listallnetworkservices"])?);
-        let one = |name: &String| Ok(automatic(name, &run(PROGRAM, &["-getautoproxyurl", name])?));
+        let one = |name: &String| {
+            let place = place_of(name, location.trim());
+            Ok(automatic(
+                &place,
+                &run(PROGRAM, &["-getautoproxyurl", name])?,
+            ))
+        };
         names.iter().map(one).collect()
     }
 
     pub(super) fn write(setting: &Setting) -> Result<(), SystemError> {
+        let (service, _) = setting
+            .place
+            .split_once(SEPARATOR)
+            .unwrap_or((&setting.place, ""));
         if !setting.url.is_empty() {
-            run(PROGRAM, &["-setautoproxyurl", &setting.place, &setting.url])?;
+            run(PROGRAM, &["-setautoproxyurl", service, &setting.url])?;
         }
         let state = if setting.on { "on" } else { "off" };
-        run(PROGRAM, &["-setautoproxystate", &setting.place, state])?;
+        run(PROGRAM, &["-setautoproxystate", service, state])?;
         Ok(())
     }
 
@@ -409,7 +430,9 @@ fn restore_on(system: &impl Native, state: &Path) -> Result<bool, SystemError> {
         .map(|before| before.place.as_str())
         .collect();
     if !missing.is_empty() {
-        return Err(SystemError::Left(missing.join(", ")));
+        return Err(SystemError::Left(
+            missing.join(", ").replace('\u{1f}', " in "),
+        ));
     }
     fs::remove_file(&path).map_err(|error| SystemError::File(path, error))?;
     Ok(true)
@@ -518,6 +541,7 @@ mod tests {
         assert_eq!((on.on, on.url.as_str()), (true, "http://a.test/x.pac"));
         let off = automatic("Wi-Fi", "URL: (null)\nEnabled: No\n");
         assert_eq!((off.on, off.url.as_str()), (false, ""));
+        assert_ne!(place_of("Wi-Fi", "Home"), place_of("Wi-Fi", "Work"));
     }
 
     #[test]

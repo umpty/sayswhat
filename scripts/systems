@@ -134,6 +134,7 @@ if [ "$RUNNER_OS" = macOS ]; then
   home=$(networksetup -getcurrentlocation)
   networksetup -createlocation review populate > /dev/null
   networksetup -switchtolocation "$home" > /dev/null
+  trap 'networksetup -switchtolocation "$home" > /dev/null 2>&1; networksetup -setnetworkserviceenabled "$first" on > /dev/null 2>&1' EXIT
   for how in location service; do
     away() {
       if [ "$how" = location ]; then networksetup -switchtolocation review > /dev/null; else networksetup -setnetworkserviceenabled "$first" off; fi
