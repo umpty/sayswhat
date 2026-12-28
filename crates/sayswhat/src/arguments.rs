@@ -47,10 +47,10 @@ pub(crate) struct Run {
     #[command(flatten)]
     pub(crate) output: Output,
     /// Fail unless a request fits these words, as in --filter. May be given more than once
-    #[arg(long, value_name = "WORDS")]
+    #[arg(long, value_name = "WORDS", allow_hyphen_values = true)]
     pub(crate) expect: Vec<String>,
     /// Fail when a request fits these words. May be given more than once
-    #[arg(long, value_name = "WORDS")]
+    #[arg(long, value_name = "WORDS", allow_hyphen_values = true)]
     pub(crate) refuse: Vec<String>,
     /// The program and its arguments
     #[arg(last = true, required = true, value_name = "COMMAND")]
@@ -158,7 +158,12 @@ pub(crate) struct Output {
     #[arg(long)]
     pub(crate) with_secrets: bool,
     /// Only requests that fit, such as "host:api status:4xx"
-    #[arg(long, value_name = "WORDS", default_value = "")]
+    #[arg(
+        long,
+        value_name = "WORDS",
+        default_value = "",
+        allow_hyphen_values = true
+    )]
     pub(crate) filter: String,
     /// Print errors only
     #[arg(long, short)]

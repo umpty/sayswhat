@@ -349,3 +349,15 @@ fn a_filter_on_bodies_applies_to_lines_and_files() {
         "{done:?}"
     );
 }
+
+#[test]
+fn a_word_may_start_with_a_minus() {
+    let (home, server) = (Home::new(), server());
+    let url = format!("http://{server}/x");
+    let done = home.run(&["--refuse", "-status:404"], &url, 0);
+    assert_eq!(done.code, Some(1), "{done:?}");
+    let done = home.run(&["--expect", "-status:404"], &url, 0);
+    assert_eq!(done.code, Some(0), "{done:?}");
+    let done = home.run(&["--filter", "-status:404"], &url, 0);
+    assert!(done.err.contains("200 POST"), "{done:?}");
+}

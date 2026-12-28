@@ -159,8 +159,10 @@ case "$RUNNER_OS" in
     "$program" ca export "$work/ca.pem"
     security add-certificates "$work/ca.pem"
     security find-certificate -c sayswhat > /dev/null || fail "it is not in the keychain, so its removal proves nothing"
+    # The one of the administrator stays, so this looks for the name of the other.
+    name=$("$program" ca show | sed -n 's/^name *//p')
     "$program" ca remove
-    if security find-certificate -a -c sayswhat | grep -q sayswhat; then fail "the certificate is still in a keychain"; fi
+    if security find-certificate -a -c "$name" | grep -q labl; then fail "the certificate is still in a keychain"; fi
     ;;
 esac
 if "$program" ca show 2> /dev/null; then fail "the certificate is still there"; fi

@@ -9,11 +9,14 @@ if [ "$(sysctl -n kern.hv_vmm_present)" != 1 ]; then
 fi
 program=$1
 seen=$(mktemp)
+copy=$(mktemp)
 fail() {
   echo "FAILED: $1" >&2
   exit 1
 }
 trusted() { "$program" ca show | grep -q "^trusted here $1"; }
+# Asks macOS and not this program. The lists that `security` prints stay empty for this kind of trust.
+accepted() { security verify-cert -c "$copy" -p ssl > /dev/null 2>&1; }
 
 # Presses a button in the window of the system, with the password when it is not Cancel.
 answer() {
@@ -45,16 +48,16 @@ on run {wantedAnswer, givenPassword}
       -- The window is always in the same place, so a click can go to a share of the screen.
       set seenText to seenText & " / click"
       tell application "Finder" to set {leftEdge, topEdge, screenWidth, screenHeight} to bounds of window of desktop
-      set middle to round (screenWidth * 0.5)
+      set centerX to round (screenWidth * 0.5)
       tell application "System Events"
         if wantedAnswer is "Cancel" then
-          click at {middle, round (screenHeight * 0.551)}
+          click at {centerX, round (screenHeight * 0.551)}
         else
-          click at {middle, round (screenHeight * 0.447)}
+          click at {centerX, round (screenHeight * 0.447)}
           delay 0.5
           keystroke givenPassword
           delay 0.5
-          click at {middle, round (screenHeight * 0.504)}
+          click at {centerX, round (screenHeight * 0.504)}
         end if
       end tell
       repeat 10 times
@@ -132,14 +135,18 @@ asked() {
 }
 
 "$program" ca make > /dev/null
+"$program" ca export "$copy"
+if accepted; then fail "macOS accepts a certificate that nobody trusted"; fi
 if asked Cancel ca trust; then fail "trusted although the answer was no"; fi
 trusted no || fail "trusted although the answer was no"
 echo "ok no is no"
 asked "Update Settings" ca trust
 trusted yes || fail "not trusted"
+accepted || fail "macOS does not accept it"
 echo "ok trusted after the question"
 asked "Update Settings" ca untrust
 trusted no || fail "still trusted"
+if accepted; then fail "macOS still accepts it"; fi
 echo "ok not trusted any more"
 asked "Update Settings" ca trust
 if asked Cancel ca remove; then fail "says it is gone although the answer was no"; fi
@@ -147,7 +154,6 @@ trusted yes || fail "the key is gone and the system still trusts it"
 echo "ok the key stays when the trust cannot be removed"
 asked "Update Settings" ca remove
 if "$program" ca show 2> /dev/null; then fail "the certificate is still there"; fi
-if security find-certificate -a -c sayswhat | grep -q labl; then fail "it is still in a keychain"; fi
-if security dump-trust-settings 2> /dev/null | grep -q sayswhat; then fail "there is still a trust setting"; fi
+if accepted; then fail "macOS still accepts it"; fi
 echo "ok nothing is left"
 sort -u "$seen"
