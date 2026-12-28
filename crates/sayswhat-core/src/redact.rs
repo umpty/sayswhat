@@ -59,10 +59,19 @@ const NAMES: &[&str] = &[
     "hmac",
     "mnemonic",
     "seedphrase",
+    "kennwort",
+    "wachtwoord",
+    "motdepasse",
+    "contrasena",
+    "contrasea",
+    "clave",
+    "senha",
+    "palavrapasse",
+    "geheim",
 ];
 
 const WHOLE_NAMES: &[&str] = &[
-    "pass", "pin", "otp", "totp", "mfa", "cvv", "cvc", "sid", "sig", "auth", "ssn", "iban",
+    "pass", "pin", "otp", "totp", "mfa", "cvv", "cvc", "sid", "sig", "auth", "ssn", "iban", "mdp",
 ];
 
 /// Names that hold a secret in an address or a form, and all kinds of things elsewhere.
@@ -88,25 +97,21 @@ static BEARER: LazyLock<Regex> =
 static USER: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s/:@]*:)([^\s/@]+)(@)"));
 
-/// `name=value`, `name: value` and `"name": "value"` in text of any kind.
-static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(r#"([A-Za-z_][0-9A-Za-z_.-]{0,63})(\\?["']?\s*[:=]\s*\\?["']?)([^\s"'&,;<>\\]{3,})"#)
-});
-
-/// The same where only a quoted value is one, as in a script.
-static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
-    pattern(r#"([A-Za-z_][0-9A-Za-z_.-]{0,63})(["']?\s*[:=]\s*["'`])([^\s"'`<>\\]{3,})"#)
-});
+/// A name followed by `:` or `=`, in text of any kind. The value is read by `value_at`.
+static NAME_THEN: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r#"([\p{L}_][\p{L}\p{N}_.-]{0,63})(\\?["']?[ \t]*[:=][ \t]*)"#));
 
 static ELEMENT: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"<([A-Za-z_][0-9A-Za-z_.:-]{0,63})([^<>]*>)([^<>]{3,})</"));
 
-/// `<input name="token" value="...">`, with both in any order.
-static INPUT: LazyLock<Regex> = LazyLock::new(|| pattern(r"<(?:input|meta)\b[^<>]*>"));
-static INPUT_NAME: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r#"\b(?:name|id|property)\s*=\s*["']?([\w.:\[\]-]+)"#));
-static INPUT_VALUE: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r#"(\b(?:value|content)\s*=\s*["']?)([^"'<>\s]{3,})"#));
+static CDATA: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"(?s)<([A-Za-z_][0-9A-Za-z_.:-]{0,63})([^<>]*>\s*<!\[CDATA\[)(.*?)(\]\]>\s*</)")
+});
+
+static TAG: LazyLock<Regex> = LazyLock::new(|| pattern(r"<[A-Za-z][^<>]*>"));
+static ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r#"([\p{L}_:][\p{L}\p{N}_:.-]*)\s*=\s*("[^"]*"|'[^']*'|[^\s"'<>/=]+)"#)
+});
 
 fn pattern(text: &str) -> Regex {
     Regex::new(text).expect("a pattern of this file, which every test uses")
@@ -255,16 +260,17 @@ impl Redactor {
         let lower = name.to_ascii_lowercase();
         let hidden = match lower.as_str() {
             "cookie" => {
-                let pairs = value.split(';').map(|pair| match pair.split_once('=') {
-                    Some((name, value)) => format!("{name}={}", self.hide(value)),
-                    None => self.hide(pair),
+                let pairs = split_outside_quotes(value).into_iter().map(|pair| {
+                    match pair.split_once('=') {
+                        Some((name, value)) => format!("{name}={}", self.hide(value)),
+                        None => self.hide(pair),
+                    }
                 });
                 pairs.collect::<Vec<_>>().join(";")
             }
             "set-cookie" => {
-                let (pair, rest) = value
-                    .split_once(';')
-                    .map_or((value, ""), |(pair, _)| (pair, &value[pair.len()..]));
+                let pair = split_outside_quotes(value)[0];
+                let rest = &value[pair.len()..];
                 match pair.split_once('=') {
                     Some((name, value)) => format!("{name}={}{rest}", self.hide(value)),
                     None => format!("{}{rest}", self.hide(pair)),
@@ -411,41 +417,91 @@ impl Redactor {
             }
             Media::Form => self.form(&text()),
             Media::Multipart(boundary) => self.multipart(&text(), boundary)?,
-            Media::Text("script" | "css") => self.pairs(&QUOTED, &text()),
+            Media::Text("script" | "css") => self.pairs(&text(), true),
+            Media::Text("csv") => self.csv(&text()),
             Media::Text(_) => self.text(&text()),
             Media::Image(_) | Media::Grpc | Media::Protobuf | Media::Binary => return None,
         };
         Some(self.known(&hidden))
     }
 
-    fn pairs(&mut self, pattern: &Regex, text: &str) -> String {
+    /// Every name that holds a secret, wherever it stands, with the value that follows it.
+    fn pairs(&mut self, text: &str, quoted_only: bool) -> String {
         if !text.contains([':', '=']) {
             return text.to_owned();
         }
-        let replaced = pattern.replace_all(text, |found: &Captures<'_>| {
-            if is_secret_name(&found[1], &found[3], Place::Text) {
-                format!("{}{}{}", &found[1], &found[2], self.hide(&found[3]))
-            } else {
-                found[0].to_owned()
+        let mut out = String::with_capacity(text.len());
+        let (mut last, mut at) = (0, 0);
+        while let Some(found) = NAME_THEN.captures_at(text, at) {
+            let (name, whole) = (&found[1], found.get(0).map_or(0..0, |whole| whole.range()));
+            at = found.get(1).map_or(text.len(), |name| name.end());
+            let Some((start, end, cut)) = value_at(text, whole.end, quoted_only) else {
+                continue;
+            };
+            let value = &text[start..end];
+            // A value that cannot be read for certain is hidden to the end of its line.
+            if is_secret_name(name, value, Place::Text)
+                || cut && is_secret_name(name, "", Place::Text)
+            {
+                out.push_str(&text[last..start]);
+                out.push_str(&self.hide(value));
+                (last, at) = (end, at.max(end));
             }
-        });
-        replaced.into_owned()
+        }
+        out.push_str(&text[last..]);
+        out
+    }
+
+    /// Attributes of tags, where a name or key says what the value is.
+    fn tags(&mut self, text: &str) -> String {
+        TAG.replace_all(text, |found: &Captures<'_>| {
+            let tag = &found[0];
+            let unquoted = |value: &str| value.trim_matches(['"', '\'']).to_owned();
+            let attributes: Vec<_> = ATTRIBUTE
+                .captures_iter(tag)
+                .map(|found| (found[1].to_ascii_lowercase(), unquoted(&found[2])))
+                .collect();
+            let says = attributes.iter().any(|(name, value)| {
+                matches!(name.as_str(), "name" | "id" | "property" | "key")
+                    && is_secret_name(value, "", Place::Form)
+                    || name == "type" && value.eq_ignore_ascii_case("password")
+            });
+            ATTRIBUTE
+                .replace_all(tag, |found: &Captures<'_>| {
+                    let value = unquoted(&found[2]);
+                    let is_value =
+                        matches!(found[1].to_ascii_lowercase().as_str(), "value" | "content");
+                    if (says && is_value) || is_secret_name(&found[1], &value, Place::Text) {
+                        let quote = &found[2][..1];
+                        let quote = if matches!(quote, "\"" | "'") {
+                            quote
+                        } else {
+                            ""
+                        };
+                        format!("{}={quote}{}{quote}", &found[1], self.hide(&value))
+                    } else {
+                        found[0].to_owned()
+                    }
+                })
+                .into_owned()
+        })
+        .into_owned()
     }
 
     fn text(&mut self, text: &str) -> String {
-        let text = INPUT.replace_all(text, |found: &Captures<'_>| {
-            let element = &found[0];
-            let name = INPUT_NAME
-                .captures(element)
-                .map_or_default(|name| name[1].to_owned());
-            let hide = |value: &Captures<'_>| {
-                if is_secret_name(&name, &value[2], Place::Form) {
-                    format!("{}{}", &value[1], self.hide(&value[2]))
-                } else {
-                    value[0].to_owned()
-                }
-            };
-            INPUT_VALUE.replace_all(element, hide).into_owned()
+        let text = self.tags(text);
+        let text = CDATA.replace_all(&text, |found: &Captures<'_>| {
+            if is_secret_name(&found[1], &found[3], Place::Text) {
+                format!(
+                    "<{}{}{}{}",
+                    &found[1],
+                    &found[2],
+                    self.hide(&found[3]),
+                    &found[4]
+                )
+            } else {
+                found[0].to_owned()
+            }
         });
         let text = ELEMENT.replace_all(&text, |found: &Captures<'_>| {
             if is_secret_name(&found[1], &found[3], Place::Text) {
@@ -455,30 +511,118 @@ impl Redactor {
             }
         });
         let text = text.into_owned();
-        self.pairs(&ASSIGNED, &text)
+        self.pairs(&text, false)
+    }
+
+    /// Columns with the name of a secret. A row that does not fit the header is hidden from there.
+    fn csv(&mut self, text: &str) -> String {
+        let header_end = text.find('\n').map_or(text.len(), |at| at + 1);
+        let header = &text[..header_end];
+        let delimiter = [',', ';', '\t', '|']
+            .into_iter()
+            .max_by_key(|sign| header.matches(*sign).count())
+            .unwrap_or(',');
+        let columns = cells(header.trim_end_matches(['\r', '\n']), delimiter);
+        let secret: Vec<usize> = columns
+            .iter()
+            .enumerate()
+            .filter(|(_, (start, end))| {
+                let name = header[*start..*end].trim_matches('"');
+                is_secret_name(name, "", Place::Text)
+            })
+            .map(|(at, _)| at)
+            .collect();
+        let Some(first) = secret.first().copied() else {
+            return self.text(text);
+        };
+        let mut out = String::from(header);
+        for row in text[header_end..].split_inclusive('\n') {
+            let body = row.trim_end_matches(['\r', '\n']);
+            let ends = &row[body.len()..];
+            let found = cells(body, delimiter);
+            let mut line = String::new();
+            let mut done = 0;
+            if found.len() == columns.len() {
+                for &at in &secret {
+                    let (start, end) = found[at];
+                    let cell = &body[start..end];
+                    let inner = cell
+                        .strip_prefix('"')
+                        .and_then(|cell| cell.strip_suffix('"'));
+                    let shown = self.hide(inner.unwrap_or(cell));
+                    let quote = if inner.is_some() { "\"" } else { "" };
+                    line.push_str(&body[done..start]);
+                    line.push_str(quote);
+                    line.push_str(&shown);
+                    line.push_str(quote);
+                    done = end;
+                }
+            } else if let Some((start, _)) = found.get(first) {
+                line.push_str(&body[..*start]);
+                line.push_str(&self.hide(&body[*start..]));
+                done = body.len();
+            }
+            line.push_str(&body[done..]);
+            out.push_str(&line);
+            out.push_str(ends);
+        }
+        self.text(&out)
+    }
+
+    /// A text inside JSON, which can hold JSON, an address or lines of its own. The text as JSON
+    /// when something in it was hidden.
+    fn inside(&mut self, value: &str) -> Option<String> {
+        if !value.contains([':', '=', '?', '{', '%']) {
+            return None;
+        }
+        let hidden = if value.trim_start().starts_with(['{', '[']) {
+            self.json(value)
+        } else if value.contains(['?', '%']) {
+            let hidden = self.url(value);
+            self.text(&hidden)
+        } else {
+            self.text(value)
+        };
+        (hidden != value)
+            .then(|| serde_json::to_string(&hidden).ok())
+            .flatten()
     }
 
     fn json(&mut self, text: &str) -> String {
         let bytes = text.as_bytes();
         let mut out = String::with_capacity(text.len());
         let mut done = 0;
-        // For every open object or list, whether everything in it is secret, and whether its
-        // `value` is, because of the `name` before it.
-        let mut open: Vec<(bool, bool)> = Vec::new();
-        let is_secret = |name: &str, value: &str, open: &[(bool, bool)]| {
+        // For every open object or list, whether everything in it is secret, whether its `value`
+        // is, because of the `name` before it or after it, and the text before in a list.
+        let named = named_objects(text);
+        let mut objects = 0;
+        let mut open: Vec<Frame> = Vec::new();
+        let is_secret = |name: &str, value: &str, open: &[Frame]| {
             is_secret_name(name, value, Place::Text)
-                || name.eq_ignore_ascii_case("value") && open.last().is_some_and(|last| last.1)
+                || name.eq_ignore_ascii_case("value")
+                    && open.last().is_some_and(|last| last.named || last.after)
         };
         let mut name: Option<String> = None;
         let mut tokens = Tokens::new(bytes).peekable();
         let mut last = 0;
         while let Some((token, range)) = tokens.next() {
             last = range.end;
-            let inside = open.last().is_some_and(|last| last.0);
+            let inside = open.last().is_some_and(|last| last.all);
             match token {
-                Token::Open(_) => {
+                Token::Open(kind) => {
                     let secret = name.take().is_some_and(|name| is_secret(&name, "", &open));
-                    open.push((inside || secret, false));
+                    let listed = open
+                        .last()
+                        .and_then(|last| last.before.clone())
+                        .is_some_and(|before| is_secret_name(&before, "", Place::Header));
+                    open.push(Frame {
+                        all: inside || secret || listed,
+                        named: false,
+                        after: named.get(objects).copied().unwrap_or(false),
+                        kind,
+                        before: None,
+                    });
+                    objects += 1;
                 }
                 Token::Close(_) => _ = open.pop(),
                 Token::Comma => name = None,
@@ -499,13 +643,19 @@ impl Redactor {
                         _ => raw.into(),
                     };
                     let name = name.take();
-                    let secret = name
-                        .as_ref()
-                        .is_some_and(|name| is_secret(name, &value, &open));
+                    // A list that holds a name and then its value, as in `["Authorization","x"]`.
+                    let listed = open.last().is_some_and(|last| last.names(&value));
+                    if let Some(frame) = open.last_mut().filter(|frame| frame.kind == b'[') {
+                        frame.before = (token == Token::Text).then(|| value.to_string());
+                    }
+                    let secret = listed
+                        || name
+                            .as_ref()
+                            .is_some_and(|name| is_secret(name, &value, &open));
                     if name.is_some_and(|name| matches!(name.as_str(), "name" | "key" | "id"))
                         && let Some(last) = open.last_mut()
                     {
-                        last.1 = is_secret_name(&value, "", Place::Text);
+                        last.named = is_secret_name(&value, "", Place::Text);
                     }
                     if (inside || secret) && !matches!(raw, "null" | "true" | "false" | "\"\"") {
                         out.push_str(&text[done..range.start]);
@@ -514,21 +664,11 @@ impl Redactor {
                         out.push('"');
                         done = range.end;
                     } else if token == Token::Text
-                        && (value.contains('?') || value.contains("%3") || value.contains('{'))
+                        && let Some(quoted) = self.inside(&value)
                     {
-                        // JSON or an address inside a text.
-                        let hidden = if value.trim_start().starts_with(['{', '[']) {
-                            self.json(&value)
-                        } else {
-                            self.url(&value)
-                        };
-                        if hidden != value
-                            && let Ok(quoted) = serde_json::to_string(&hidden)
-                        {
-                            out.push_str(&text[done..range.start]);
-                            out.push_str(&quoted);
-                            done = range.end;
-                        }
+                        out.push_str(&text[done..range.start]);
+                        out.push_str(&quoted);
+                        done = range.end;
                     }
                 }
             }
@@ -537,14 +677,13 @@ impl Redactor {
             // Damaged or cut off: the rest is searched as text.
             out.push_str(&text[done..last]);
             let rest = &text[last..];
-            let secret = open.last().is_some_and(|last| last.0)
+            let secret = open.last().is_some_and(|last| last.all)
                 || name.is_some_and(|name| is_secret(&name, rest, &open));
-            let hidden = if secret {
+            out.push_str(&if secret {
                 self.hide(rest)
             } else {
                 self.text(rest)
-            };
-            out.push_str(&hidden);
+            });
         } else {
             out.push_str(&text[done..]);
         }
@@ -576,6 +715,139 @@ impl Redactor {
             out.push(format!("{head}\r\n\r\n{hidden}{end}"));
         }
         Some(out.join(&mark))
+    }
+}
+
+#[derive(Debug)]
+struct Frame {
+    all: bool,
+    named: bool,
+    after: bool,
+    kind: u8,
+    before: Option<String>,
+}
+
+impl Frame {
+    /// Whether the text before in a list is the name of a secret that this value belongs to.
+    fn names(&self, value: &str) -> bool {
+        let before = self.before.as_deref();
+        self.kind == b'['
+            && before.is_some_and(|before| is_secret_name(before, value, Place::Header))
+    }
+}
+
+/// For every object in the order it opens, whether it has a `name`, `key` or `id` with the name of
+/// a secret, wherever that stands in it.
+fn named_objects(text: &str) -> Vec<bool> {
+    let mut found = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut key: Option<String> = None;
+    let mut tokens = Tokens::new(text.as_bytes()).peekable();
+    while let Some((token, range)) = tokens.next() {
+        match token {
+            Token::Open(_) => {
+                found.push(false);
+                stack.push(found.len() - 1);
+                key = None;
+            }
+            Token::Close(_) => _ = stack.pop(),
+            Token::Comma => key = None,
+            Token::Colon => {}
+            Token::Text | Token::Word => {
+                let raw = &text[range];
+                let decoded = serde_json::from_str::<String>(raw).unwrap_or_default();
+                if token == Token::Text && matches!(tokens.peek(), Some((Token::Colon, _))) {
+                    key = Some(decoded);
+                } else if let (Some(key), Some(at)) = (key.take(), stack.last())
+                    && matches!(key.as_str(), "name" | "key" | "id")
+                    && token == Token::Text
+                    && is_secret_name(&decoded, "", Place::Text)
+                {
+                    found[*at] = true;
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Splits at semicolons that are not inside quotes.
+fn split_outside_quotes(text: &str) -> Vec<&str> {
+    let (mut parts, mut from, mut quoted, mut skip) = (Vec::new(), 0, false, false);
+    for (at, sign) in text.char_indices() {
+        match sign {
+            _ if skip => skip = false,
+            '\\' if quoted => skip = true,
+            '"' => quoted = !quoted,
+            ';' if !quoted => {
+                parts.push(&text[from..at]);
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[from..]);
+    parts
+}
+
+/// The places of the cells of one row, where a quoted cell may hold the delimiter.
+fn cells(row: &str, delimiter: char) -> Vec<(usize, usize)> {
+    let (mut found, mut from, mut quoted) = (Vec::new(), 0, false);
+    for (at, sign) in row.char_indices() {
+        if sign == '"' {
+            quoted = !quoted;
+        } else if sign == delimiter && !quoted {
+            found.push((from, at));
+            from = at + sign.len_utf8();
+        }
+    }
+    found.push((from, row.len()));
+    found
+}
+
+/// Where the value after a name stands. `true` when a quote was opened and not closed, so that the
+/// value is the rest of the line.
+fn value_at(text: &str, at: usize, quoted_only: bool) -> Option<(usize, usize, bool)> {
+    let rest = &text[at..];
+    let line = rest.find('\n').unwrap_or(rest.len());
+    let escaped = rest.starts_with("\\\"") || rest.starts_with("\\'");
+    let open = if escaped {
+        2
+    } else {
+        usize::from(rest.starts_with(['"', '\'', '`']))
+    };
+    if open == 0 {
+        if quoted_only {
+            return None;
+        }
+        let end = rest
+            .find(|sign: char| sign.is_whitespace() || "\"'&,;<>\\".contains(sign))
+            .unwrap_or(rest.len());
+        return (end >= 3).then_some((at, at + end, false));
+    }
+    let quote = &rest[..open];
+    let body = &rest[open..];
+    let mut end = None;
+    if open == 2 {
+        end = body.find(quote);
+    } else {
+        let mut skip = false;
+        for (place, sign) in body.char_indices() {
+            if skip {
+                skip = false;
+            } else if sign == '\\' {
+                skip = true;
+            } else if rest[..1].starts_with(sign) {
+                end = Some(place);
+                break;
+            } else if sign == '\n' && !rest.starts_with('`') {
+                break;
+            }
+        }
+    }
+    match end {
+        Some(end) => Some((at + open, at + open + end, false)),
+        None => (line > open).then_some((at + open, at + line, true)),
     }
 }
 
@@ -942,6 +1214,201 @@ mod tests {
         assert_eq!(unpercent(&percent("a b/\u{e9}%")), "a b/\u{e9}%");
     }
 
+    fn hidden_in(media: &Media, text: &str) -> String {
+        Redactor::new().body(media, text.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn the_review_table_of_secrets_is_hidden() {
+        let multi = r#"{"message":"login failed: password=SECa15","line":"token: SECa16"}"#;
+        let graphql = r#"{"query":"mutation { login(password: \"SECa18\", token:\"SECa19\") }"}"#;
+        for (media, text, secrets) in [
+            (
+                Media::Text("text"),
+                "login: password=SECa01",
+                vec!["SECa01"],
+            ),
+            (
+                Media::Text("text"),
+                "db:\n  password: SECa02\n",
+                vec!["SECa02"],
+            ),
+            (Media::Json, multi, vec!["SECa15", "SECa16"]),
+            (Media::Json, graphql, vec!["SECa18", "SECa19"]),
+            (
+                Media::Text("xml"),
+                "<Secret><![CDATA[SECcdata18]]></Secret>",
+                vec!["SECcdata18"],
+            ),
+            (
+                Media::Text("text"),
+                "password = 'SECq15 SECtail16'",
+                vec!["SECq15", "SECtail16"],
+            ),
+            (
+                Media::Text("html"),
+                r#"<input name="password" value="SECa10 SECa11">"#,
+                vec!["SECa10", "SECa11"],
+            ),
+            (
+                Media::Text("events"),
+                "data: {\"password\":\"SECa08 SECa09\"}\n\n",
+                vec!["SECa08", "SECa09"],
+            ),
+            (
+                Media::Text("script"),
+                r#"var x = {password:"SECa20 SECa21"};"#,
+                vec!["SECa20", "SECa21"],
+            ),
+            (
+                Media::Text("text"),
+                r#"password="SECa13;SECa14""#,
+                vec!["SECa13", "SECa14"],
+            ),
+        ] {
+            let hidden = hidden_in(&media, text);
+            for secret in secrets {
+                assert!(!hidden.contains(secret), "{text} became {hidden}");
+            }
+            assert!(hidden.contains("[hidden "), "{text} became {hidden}");
+        }
+    }
+
+    #[test]
+    fn more_forms_of_a_secret_are_hidden() {
+        let multipart = "--b\r\nContent-Disposition: form-data; name=\"user\"\r\n\r\nann\r\n--b\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhello\r\n--b\r\nContent-Disposition: form-data; name=\"Password\"\r\n\r\nSECm1 SECm2\r\n--b\r\nContent-Disposition: form-data; name=\"x\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\ntoken=SECm3\r\n--b--";
+        let nested = r#"{"payload":"{\"inner\":\"{\\\"password\\\":\\\"SECn1\\\"}\"}","also":"{\"token\":\"SECn2\"}"}"#;
+        for (media, text, secrets) in [
+            (
+                Media::Multipart("b".into()),
+                multipart,
+                vec!["SECm1", "SECm2", "SECm3"],
+            ),
+            (Media::Json, nested, vec!["SECn1", "SECn2"]),
+            (
+                Media::Text("xml"),
+                r#"<config><add key="Smtp" password="SECx1 SECx2"/><add key="DB_PASSWORD" value="SECx3"/></config>"#,
+                vec!["SECx1", "SECx2", "SECx3"],
+            ),
+            (
+                Media::Text("csv"),
+                "id,user,password,note\n1,ann,SECc1,hi\n2,\"bo, b\",\"SEC,c2\",yo\n",
+                vec!["SECc1", "SEC,c2", "SECc2"],
+            ),
+            (
+                Media::Text("csv"),
+                "user;wachtwoord\nann;SECc3\n",
+                vec!["SECc3"],
+            ),
+            (
+                Media::Json,
+                r#"{"value":"SECj1","name":"DB_PASSWORD","list":[{"value":"SECj2","key":"api_token"}]}"#,
+                vec!["SECj1", "SECj2"],
+            ),
+            (
+                Media::Json,
+                r#"{"headers":[["Authorization","SECj3"],["Accept","*/*"]],"h":["X-Api-Key","SECj4"]}"#,
+                vec!["SECj3", "SECj4"],
+            ),
+            (Media::Text("text"), "wachtwoord=SECl1", vec!["SECl1"]),
+            (Media::Text("text"), "mot_de_passe: SECl2", vec!["SECl2"]),
+            (
+                Media::Text("text"),
+                "contrase\u{f1}a=SECl3&clave=SECl4",
+                vec!["SECl3", "SECl4"],
+            ),
+            (Media::Text("text"), "contrasena: SECl5", vec!["SECl5"]),
+            (
+                Media::Text("text"),
+                "palavra-passe=SECl6 senha=SECl7",
+                vec!["SECl6", "SECl7"],
+            ),
+            (
+                Media::Text("text"),
+                "{\"mdp\":\"SECl8\",\"kennwort\":\"SECl9\"}",
+                vec!["SECl8", "SECl9"],
+            ),
+            (
+                Media::Form,
+                "wachtwoord=SECl10&motdepasse=SECl11",
+                vec!["SECl10", "SECl11"],
+            ),
+            (
+                Media::Text("text"),
+                "password=\"SECu1 until the end of the line\nnext=1",
+                vec!["SECu1"],
+            ),
+            (
+                Media::Text("text"),
+                "token: 'SECu2 \\' and more",
+                vec!["SECu2"],
+            ),
+        ] {
+            let hidden = hidden_in(&media, text);
+            for secret in secrets {
+                assert!(!hidden.contains(secret), "{text} became {hidden}");
+            }
+        }
+        let hidden = hidden_in(&Media::Text("text"), "password=\"SECu1 end\nnext=1");
+        assert!(hidden.ends_with("\nnext=1"), "{hidden}");
+    }
+
+    #[test]
+    fn secrets_of_headers_in_odd_forms_are_hidden() {
+        for (name, value, gone) in [
+            (
+                "Cookie",
+                r#"sid="SECh1; SECh2"; theme=dark"#,
+                vec!["SECh1", "SECh2"],
+            ),
+            (
+                "Set-Cookie",
+                r#"sid="SECh3; SECh4"; Path=/; HttpOnly"#,
+                vec!["SECh3", "SECh4"],
+            ),
+            ("Cookie", r#"a="b\"SECh5"; c=d"#, vec!["SECh5"]),
+            (
+                "Referer",
+                "https://a.test/page?x=1&password=SECh6&y=2",
+                vec!["SECh6"],
+            ),
+            (
+                "Referer",
+                "https://a.test/page?next=%2Fa%3Ftoken%3DSECh7",
+                vec!["SECh7"],
+            ),
+            (
+                "Referer",
+                "https://a.test/page#access_token=SECh8",
+                vec!["SECh8"],
+            ),
+        ] {
+            let hidden = Redactor::new().header(name, value);
+            for secret in gone {
+                assert!(!hidden.contains(secret), "{value} became {hidden}");
+            }
+        }
+        let hidden =
+            Redactor::new().header("Set-Cookie", r#"sid="SECh3; SECh4"; Path=/; HttpOnly"#);
+        assert!(hidden.ends_with("; Path=/; HttpOnly"), "{hidden}");
+    }
+
+    #[test]
+    fn words_of_no_secret_stay() {
+        for (media, text) in [
+            (Media::Text("text"), "the password field is required"),
+            (Media::Text("text"), "name: ann\nrole: admin\n"),
+            (
+                Media::Json,
+                r#"{"message":"hello: world","list":["a","b"]}"#,
+            ),
+            (Media::Text("csv"), "id,user\n1,ann\n"),
+            (Media::Text("text"), "password:"),
+        ] {
+            assert_eq!(hidden_in(&media, text), text);
+        }
+    }
+
     proptest! {
         #[test]
         fn never_breaks_json(name in "[a-z_]{1,10}|password|token", value in ".*", more in ".*") {
@@ -952,7 +1419,7 @@ mod tests {
 
         #[test]
         fn survives_any_text(text in ".{0,200}") {
-            for media in [Media::Json, Media::Form, Media::Text("text"), Media::Text("script"), Media::Multipart("a".into())] {
+            for media in [Media::Json, Media::Form, Media::Text("text"), Media::Text("script"), Media::Text("csv"), Media::Text("html"), Media::Text("xml"), Media::Multipart("a".into())] {
                 _ = Redactor::new().body(&media, text.as_bytes());
             }
             _ = Redactor::new().url(&text);

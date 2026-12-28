@@ -62,7 +62,7 @@ sayswhat run --har orders.har --expect 'method:post path:/orders status:201' --r
 
 ### The window
 
-The window shows the same traffic while it runs: headers, query, cookies, times, WebSocket messages, and bodies as JSON, form, image, protobuf without its schema, text or bytes. From there you can send a request again with changes, make a rule out of it, hold requests to change them by hand, copy it as curl, and open and save HAR files.
+The window shows the same traffic while it runs: headers, query, cookies, times, WebSocket messages, and bodies as JSON, form, image, protobuf without its schema, text or bytes. From there you can send a request again with changes, make a rule out of it, hold requests to change them by hand (the path and the query, never the scheme, host or port: a held request goes to the server it was meant for), copy it as curl, and open and save HAR files.
 
 Setup has everything that connects a program to it:
 
@@ -82,7 +82,9 @@ Over HTTP/1 both sides get the bytes that the other one sent: the case and order
 
 ### Secrets
 
-A HAR file and the lines on the screen have no passwords, tokens and cookies in them. Each is replaced by `[hidden 1]`, with the same number wherever the same value stood. They are found by the name of a header, parameter or field, by the shape of a known kind of token, and then, in a HAR file, by their value everywhere else. A body that cannot be searched, such as an image or a binary message, is left out, and the command says how many. A secret under a name that says nothing about it, such as `seed`, is not recognised, so look at a file before you share it.
+A HAR file and the lines on the screen have no passwords, tokens and cookies in them. Each is replaced by `[hidden 1]`, with the same number wherever the same value stood. They are found by the name of a header, parameter or field, by the shape of a known kind of token, and then, in a HAR file, by their value everywhere else. A body that cannot be searched, such as an image or a binary message, is left out, and the command says how many. A name is looked for everywhere in a text, also in a string inside JSON, in an attribute, in CDATA and in a column of a CSV file with that name, in English, German, Dutch, French, Spanish and Portuguese. A quoted value is read to its closing quote. When a quote is not closed, the rest of the line is hidden.
+
+Not promised: a secret under a name that says nothing about it, such as `seed`, a value that is cut up or written in pieces, a secret in a language other than those, and one inside a body that is compressed or encoded in a way sayswhat does not read. Look at a file before you share it.
 
 With `--with-secrets` everything stays, and the name of the file has to contain `secrets`.
 
@@ -138,7 +140,7 @@ sayswhat ca trust
 
 With `--only` it is worthless for every other host. `sayswhat ca export` writes it for programs with a list of their own. The key is in the file that `sayswhat ca show` names, which only you can read. `sayswhat ca remove` takes the certificate off the list of the system and deletes the key. On Linux both need root, and the command prints what to run. On macOS and Windows the system asks you to confirm.
 
-With `sayswhat proxy --system`, every program that follows the setting of the system on macOS, Windows or GNOME uses the proxy until it ends. The setting from before comes back at the end, also when the program is killed. Should both the program and its guard be killed, programs connect directly, and `sayswhat restore` or the next start puts the setting back.
+With `sayswhat proxy --system`, every program that follows the setting of the system on macOS, Windows or GNOME uses the proxy until it ends. The setting from before comes back at the end, also when the program is killed. Should both the program and its guard be killed, programs connect directly, and `sayswhat restore` or the next start puts the setting back. The same holds when the network location is changed or a network service is switched off during the run: what could not be put back stays in the note, the command says so, and `sayswhat restore` or the next start puts it back when it is there again.
 
 A phone or another computer can only connect when you name both addresses:
 

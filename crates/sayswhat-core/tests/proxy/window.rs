@@ -329,3 +329,49 @@ async fn a_copied_command_sends_the_same_request() {
         assert_eq!(lines(&seen[at * 2]), lines(&seen[at * 2 + 1]), "{command}");
     }
 }
+
+#[tokio::test]
+async fn a_held_request_never_goes_to_another_server() {
+    let server = Server::start(false, b"old", ANSWER, After::Close).await;
+    let desk = desk().await;
+    let rule = json!({ "name": "stop", "on": true, "method": "", "url": "*", "do": { "hold": { "side": "request" } } });
+    desk.call("set_rules", json!({ "rules": [rule] })).await;
+    let mut stream = desk.proxy.tunnel("localhost", server.port()).await;
+    stream
+        .write_all(b"POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nold")
+        .await
+        .unwrap();
+    desk.proxy
+        .until(1, |row| row.state == State::Held(Side::Request))
+        .await;
+    let draft = desk.call("draft", json!({ "id": 1 })).await;
+    let url = draft["url"].as_str().unwrap().to_owned();
+    let (scheme, rest) = url.split_once("://").unwrap();
+    let path = &rest[rest.find('/').unwrap()..];
+    for other in [
+        format!("{scheme}://elsewhere.test:{}{path}", server.port()),
+        format!("{scheme}://localhost:1{path}"),
+        format!("https://localhost:{}{path}", server.port()),
+        "/only-a-path".to_owned(),
+    ] {
+        let mut changed = draft.clone();
+        changed["url"] = other.clone().into();
+        let said = desk
+            .refuse(
+                "release",
+                json!({ "do": "change", "id": 1, "draft": changed }),
+            )
+            .await;
+        assert!(said.contains("scheme, host or port"), "{other}: {said}");
+    }
+    assert_eq!(server.seen(), Vec::<Vec<u8>>::new());
+    let mut changed = draft.clone();
+    changed["url"] = format!("{scheme}://{}/other", &rest[..rest.find('/').unwrap()]).into();
+    desk.call(
+        "release",
+        json!({ "do": "change", "id": 1, "draft": changed }),
+    )
+    .await;
+    assert_eq!(read_until(&mut stream, b"]}").await, ANSWER);
+    assert!(server.seen()[0].starts_with(b"POST /other HTTP/1.1"));
+}

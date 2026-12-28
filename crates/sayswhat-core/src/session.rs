@@ -214,6 +214,16 @@ impl Drop for Session {
     }
 }
 
+/// The scheme, host and port of an address, in lower case.
+fn origin(url: &str) -> String {
+    let start = url.find("://").map_or(0, |at| at + 3);
+    let end = url[start..].find('/').map_or(url.len(), |at| start + at);
+    if start == 0 {
+        return String::new();
+    }
+    url[..end].to_ascii_lowercase()
+}
+
 impl Session {
     /// Takes over a running proxy, and follows the rules that were kept.
     pub fn new(engine: Arc<Engine>, places: Places) -> Result<Self, Refused> {
@@ -741,6 +751,11 @@ impl Session {
         let line = if of_answer {
             None
         } else {
+            if origin(&draft.url) != origin(&row.url()) {
+                return Err(refused(
+                    "the scheme, host or port of the address cannot be changed here. Only the path and the query can. Send the request again from the changed address instead",
+                ));
+            }
             let start = draft.url.find("://").map_or(0, |at| at + 3);
             let path = draft.url[start..]
                 .find('/')
