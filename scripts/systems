@@ -129,6 +129,18 @@ fi
 [ "$(setting | tail -n 1)" = "$(tail -n 1 <<< "$before")" ] || fail "the setting is not as before: $(setting)"
 ok "restore puts the setting back"
 
+window=$(dirname "$program")/sayswhat-window
+if [ "$RUNNER_OS" = macOS ] && [ -x "$window" ]; then
+  start
+  kill_hard
+  sleep 1
+  setting | grep -q "proxy.pac" || fail "the setting is gone, so this proves nothing (window)"
+  "$window" --check > /dev/null 2>&1 || fail "the window did not start"
+  [ ! -e "$state" ] || fail "the window left the note"
+  [ "$(setting | tail -n 1)" = "$(tail -n 1 <<< "$before")" ] || fail "the window did not put the setting back: $(setting)"
+  ok "the window puts back what an earlier run left"
+fi
+
 if [ "$RUNNER_OS" = macOS ]; then
   first=$(networksetup -listallnetworkservices | sed -n 2p)
   home=$(networksetup -getcurrentlocation)

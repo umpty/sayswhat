@@ -80,7 +80,14 @@ fn remove(data: &Path) -> Result<u8, Failure> {
             note(ELSEWHERE);
             return Ok(0);
         }
-        note("there was no certificate");
+        if cfg!(any(target_os = "macos", windows)) {
+            // A trust that was set by `ca trust` is found by the certificate, which needs the key here.
+            note(
+                "there was no key, and no certificate of sayswhat in a keychain. If this system still trusts one that was made earlier, remove \"sayswhat\" in its list of certificates by hand",
+            );
+        } else {
+            note("there was no certificate");
+        }
         return Ok(0);
     };
     if trust::is_left(&authority).map_err(Failure::new)? {

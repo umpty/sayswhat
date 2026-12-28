@@ -104,8 +104,9 @@ static USER: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s/:@]*:)([^\s/@]+)(@)"));
 
 /// A name followed by `:` or `=`, in text of any kind. The value is read by `value_at`.
-static NAME_THEN: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r#"([\p{L}_][\p{L}\p{N}_.-]{0,63})(\\?["']?[ \t]*[:=][ \t]*)"#));
+static NAME_THEN: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r#"([\p{L}_][\p{L}\p{N}_.-]{0,63})(\\?["']?[ \t]*(?:=>|[:=])[ \t]*)"#)
+});
 
 static ELEMENT: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"<([A-Za-z_][0-9A-Za-z_.:-]{0,63})([^<>]*>)([^<>]{3,})</"));
@@ -270,7 +271,11 @@ impl Redactor {
                     && follows(&text[..start], b":[,")
                     && follows_after(&text[end..], b",}]");
                 let quote = if bare { "\"" } else { "" };
-                out.push_str(&format!("{quote}[hidden {number}]{quote}"));
+                out.push_str(quote);
+                out.push_str("[hidden ");
+                out.push_str(&number.to_string());
+                out.push(']');
+                out.push_str(quote);
                 at = end;
                 found += 1;
             }
@@ -648,7 +653,7 @@ impl Redactor {
         let is_secret = |name: &str, value: &str, open: &[Frame]| {
             is_secret_name(name, value, Place::Text)
                 || name.eq_ignore_ascii_case("value")
-                    && open.last().is_some_and(|last| last.named || last.after)
+                    && open.last().is_some_and(|last| last.value_secret)
         };
         let mut name: Option<String> = None;
         let mut tokens = Tokens::new(bytes).peekable();
@@ -665,8 +670,7 @@ impl Redactor {
                         .is_some_and(|before| is_secret_name(&before, "", Place::Header));
                     open.push(Frame {
                         all: inside || secret || listed,
-                        named: false,
-                        after: named.get(objects).is_some_and(|one| one.0),
+                        value_secret: named.get(objects).is_some_and(|one| one.0),
                         pair: named.get(objects).is_some_and(|one| one.1 == 2),
                         kind,
                         before: None,
@@ -704,7 +708,7 @@ impl Redactor {
                     if name.is_some_and(|name| matches!(name.as_str(), "name" | "key" | "id"))
                         && let Some(last) = open.last_mut()
                     {
-                        last.named = is_secret_name(&value, "", Place::Text);
+                        last.value_secret |= is_secret_name(&value, "", Place::Text);
                     }
                     if (inside || secret) && !matches!(raw, "null" | "true" | "false" | "\"\"") {
                         out.push_str(&text[done..range.start]);
@@ -770,8 +774,8 @@ impl Redactor {
 #[derive(Debug)]
 struct Frame {
     all: bool,
-    named: bool,
-    after: bool,
+    /// Whether the `value` of this object is a secret, by a `name` before or after it.
+    value_secret: bool,
     kind: u8,
     /// A list of exactly two: a name and its value.
     pair: bool,
@@ -942,14 +946,12 @@ fn value_at(text: &str, at: usize, quoted_only: bool) -> Option<(usize, usize, b
             }
         }
     }
-    match end {
-        Some(end) => Some((at + open, at + open + end, false)),
-        None => {
-            // Only now is the end of the line needed.
-            let line = rest.find('\n').unwrap_or(rest.len());
-            (line > open).then_some((at + open, at + line, true))
-        }
+    if let Some(end) = end {
+        return Some((at + open, at + open + end, false));
     }
+    // Only now is the end of the line needed.
+    let line = rest.find('\n').unwrap_or(rest.len());
+    (line > open).then_some((at + open, at + line, true))
 }
 
 /// Writes a value as it stands in an address.
@@ -1411,6 +1413,11 @@ mod tests {
                 r#"{"headers":[["Authorization","SECj3"],["Accept","*/*"]],"h":["X-Api-Key","SECj4"]}"#,
                 vec!["SECj3", "SECj4"],
             ),
+            (
+                Media::Text("script"),
+                r"$config = ['password' => 'SECarrow1 SECarrow2'];",
+                vec!["SECarrow1", "SECarrow2"],
+            ),
             (Media::Text("text"), "wachtwoord=SECl1", vec!["SECl1"]),
             (Media::Text("text"), "mot_de_passe: SECl2", vec!["SECl2"]),
             (
@@ -1508,6 +1515,58 @@ mod tests {
         ] {
             assert_eq!(hidden_in(&media, text), text);
         }
+    }
+
+    #[test]
+    fn the_structure_of_a_text_is_never_changed() {
+        let secrets = "password=localhost&token=example&pin=1798477349";
+        let texts = [
+            "http://localhost:9400/ and http://www.example.com/x",
+            r#"{"visit":1798477349,"username":"ann","list":[1798477349,"x"]}"#,
+            r#"{"required":["email","password","username"]}"#,
+            "username=ann&localhost=1",
+        ];
+        let mut redactor = Redactor::new();
+        redactor.body(&Media::Form, secrets.as_bytes()).unwrap();
+        redactor.settle();
+        let hidden = redactor
+            .body(&Media::Text("text"), texts[0].as_bytes())
+            .unwrap();
+        assert_eq!(hidden, texts[0]);
+        let json = redactor.body(&Media::Json, texts[1].as_bytes()).unwrap();
+        assert!(crate::json::is_whole(json.as_bytes()), "{json}");
+        assert!(json.contains(r#""username":"ann""#), "{json}");
+        assert!(json.contains(r#""visit":"[hidden"#), "{json}");
+        assert_eq!(
+            redactor.body(&Media::Json, texts[2].as_bytes()).unwrap(),
+            texts[2]
+        );
+        assert_eq!(
+            redactor.body(&Media::Form, texts[3].as_bytes()).unwrap(),
+            texts[3]
+        );
+    }
+
+    #[test]
+    fn ordinary_cookie_values_are_hidden_in_their_own_place_only() {
+        let mut redactor = Redactor::new();
+        let cookie = redactor.header(
+            "Cookie",
+            "site=localhost; theme=default; id=4f9a1c0be2d34c7aa1b2",
+        );
+        assert!(
+            !cookie.contains("localhost") && !cookie.contains("default"),
+            "{cookie}"
+        );
+        redactor.settle();
+        let text = "export default function at http://localhost/ and 4f9a1c0be2d34c7aa1b2";
+        let hidden = redactor
+            .body(&Media::Text("text"), text.as_bytes())
+            .unwrap();
+        assert_eq!(
+            hidden,
+            "export default function at http://localhost/ and [hidden 3]"
+        );
     }
 
     proptest! {

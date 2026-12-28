@@ -1,29 +1,39 @@
+use std::time::{Duration, Instant};
+
 use sayswhat_core::media::Media;
 use sayswhat_core::redact::Redactor;
 
-/// The limits are generous for a build without optimisation. Twice the size used to take four
-/// times as long: 3 MB on one line took over a minute and a half.
+fn took(media: &Media, text: &str) -> Duration {
+    let clock = Instant::now();
+    let hidden = Redactor::new().body(media, text.as_bytes()).unwrap();
+    let took = clock.elapsed();
+    assert!(!hidden.contains("hunter29"));
+    took
+}
+
+/// Four times the size has to take about four times as long, on any machine. It used to take
+/// sixteen times as long: 2 MB on one line took half a minute, and 4 MB over a minute.
 #[test]
-fn a_large_body_on_one_line_takes_a_moment() {
-    let script = "var a={b:1,c:'d',e:f(g)};".repeat(120_000);
-    let sentence = "text: with names=and values, ".repeat(100_000);
-    for (size, limit) in [(3_000_000, 40)] {
-        let json = format!(r#"{{"a":"{}"}}"#, sentence.repeat(size / sentence.len()));
-        let long = ["x=1;".repeat(size / 4), "password=hunter29".to_owned()].concat();
-        for (media, text) in [
-            (Media::Text("script"), script.repeat(size / script.len())),
-            (Media::Json, json),
-            (Media::Text("text"), long),
-        ] {
-            let clock = std::time::Instant::now();
-            let hidden = Redactor::new().body(&media, text.as_bytes()).unwrap();
-            let took = clock.elapsed();
-            assert!(
-                took.as_secs() < limit,
-                "{media:?} {} bytes took {took:?}",
-                text.len()
-            );
-            assert!(!hidden.contains("hunter29"));
-        }
+fn a_large_body_on_one_line_takes_time_in_proportion() {
+    let cases: [(Media, Box<dyn Fn(usize) -> String>); 2] = [
+        (
+            Media::Text("text"),
+            Box::new(|times| format!("{}password=hunter29", "a:1;".repeat(times * 100_000))),
+        ),
+        (
+            Media::Text("script"),
+            Box::new(|times| format!("{}password:\"hunter29\"", "a:1,".repeat(times * 100_000))),
+        ),
+    ];
+    for (media, make) in cases {
+        let (small, large) = (make(1), make(4));
+        let one = took(&media, &small).max(Duration::from_millis(50));
+        let four = took(&media, &large);
+        assert!(
+            four < one * 9 && four < Duration::from_secs(120),
+            "{media:?}: {} bytes took {one:?}, {} bytes took {four:?}",
+            small.len(),
+            large.len()
+        );
     }
 }
