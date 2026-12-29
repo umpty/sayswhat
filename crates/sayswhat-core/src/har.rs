@@ -145,6 +145,8 @@ pub fn write(
     let mut log = json!({
         "version": "1.2",
         "creator": { "name": "sayswhat", "version": env!("CARGO_PKG_VERSION") },
+        // Optional in the format, but the developer tools of Firefox stop without it.
+        "pages": [],
     });
     if secrets == Secrets::Keep {
         log["comment"] = WITH_SECRETS.into();
@@ -690,6 +692,15 @@ mod tests {
         let mut out = Vec::new();
         let written = write(traffic, &|_| true, &mut out, secrets, "x").unwrap();
         (String::from_utf8(out).unwrap(), written)
+    }
+
+    #[test]
+    fn has_the_empty_list_of_pages_that_firefox_wants() {
+        let traffic = traffic(Limits::default());
+        fill(&traffic);
+        let (hidden, _) = text(&traffic, Secrets::Hide);
+        let file: Value = serde_json::from_str(&hidden).unwrap();
+        assert_eq!(file["log"]["pages"], json!([]));
     }
 
     #[test]

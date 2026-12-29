@@ -161,6 +161,8 @@ impl Printer {
     /// Prints until the proxy is gone or the output is closed.
     pub(crate) async fn follow(&mut self, engine: &Engine) -> io::Result<()> {
         let mut changes = engine.traffic().watch();
+        // A request that ended before this started is news too.
+        changes.mark_changed();
         while changes.changed().await.is_ok() {
             changes.borrow_and_update();
             self.print(engine.traffic(), false)?;
