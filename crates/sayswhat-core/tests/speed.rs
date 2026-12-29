@@ -39,3 +39,30 @@ fn a_large_body_on_one_line_takes_time_in_proportion() {
         );
     }
 }
+
+/// A value that is hidden everywhere used to cost a search through everything before it, at each
+/// place where it stands.
+#[test]
+fn a_value_in_every_row_takes_time_in_proportion() {
+    let rows = |times: usize| {
+        format!(
+            "[{}]",
+            r#"{"n":1,"s":"SECses1234"},"#.repeat(times * 6_000) + "{}"
+        )
+    };
+    let run = |times: usize| {
+        let mut redactor = Redactor::new();
+        redactor.header("Cookie", "sid=SECses1234");
+        redactor.settle();
+        let text = rows(times);
+        let clock = Instant::now();
+        let hidden = redactor
+            .body(&Media::Json, text.as_bytes())
+            .expect("a text");
+        assert!(!hidden.contains("SECses1234"));
+        clock.elapsed()
+    };
+    let one = run(1).max(Duration::from_millis(50));
+    let four = run(4);
+    assert!(four < one * 9, "{one:?} against {four:?}");
+}

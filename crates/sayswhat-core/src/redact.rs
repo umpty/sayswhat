@@ -238,6 +238,15 @@ impl Redactor {
         hidden
     }
 
+    /// The value of a cookie: everywhere when its name is that of a secret, else where it stands.
+    fn cookie(&mut self, name: &str, value: &str) -> String {
+        if is_secret_name(name.trim(), value.trim().trim_matches('"'), Place::Text) {
+            self.hide(value)
+        } else {
+            self.hide_in_place(value)
+        }
+    }
+
     fn number_of(&mut self, value: &str) -> String {
         let value = value.trim();
         if value.is_empty() || value.starts_with("[hidden ") {
@@ -305,7 +314,7 @@ impl Redactor {
             "cookie" => {
                 let pairs = split_outside_quotes(value).into_iter().map(|pair| {
                     match pair.split_once('=') {
-                        Some((name, value)) => format!("{name}={}", self.hide_in_place(value)),
+                        Some((name, value)) => format!("{name}={}", self.cookie(name, value)),
                         None => self.hide_in_place(pair),
                     }
                 });
@@ -315,7 +324,7 @@ impl Redactor {
                 let pair = split_outside_quotes(value)[0];
                 let rest = &value[pair.len()..];
                 match pair.split_once('=') {
-                    Some((name, value)) => format!("{name}={}{rest}", self.hide_in_place(value)),
+                    Some((name, value)) => format!("{name}={}{rest}", self.cookie(name, value)),
                     None => format!("{}{rest}", self.hide_in_place(pair)),
                 }
             }
@@ -858,8 +867,14 @@ fn is_structure(text: &str, start: usize, end: usize) -> bool {
     if after.starts_with("://") {
         return true;
     }
-    if let Some(at) = before.rfind("://")
-        && !before[at + 3..].contains(|sign: char| {
+    // A host is not long, so only the end of what is before is looked at.
+    let mut from = before.len().saturating_sub(300);
+    while !before.is_char_boundary(from) {
+        from += 1;
+    }
+    let near = &before[from..];
+    if let Some(at) = near.rfind("://")
+        && !near[at + 3..].contains(|sign: char| {
             sign.is_whitespace() || matches!(sign, '/' | '?' | '#' | '"' | '\'' | '<' | '>' | '\\')
         })
     {
@@ -1567,6 +1582,37 @@ mod tests {
             hidden,
             "export default function at http://localhost/ and [hidden 3]"
         );
+    }
+
+    #[test]
+    fn a_cookie_with_the_name_of_a_secret_is_hidden_everywhere() {
+        for (header, name, value) in [
+            ("Cookie", "sid", "SECses12"),
+            ("Cookie", "session", "SEC824193"),
+            ("Set-Cookie", "token", "SECtok12"),
+            ("Cookie", "auth_token", "SECauth8812"),
+            ("Cookie", "session_id", "abcdefghijklmnopqr"),
+            ("Cookie", "PHPSESSID", "abcdefghijklmnopqrstuvw"),
+        ] {
+            let mut redactor = Redactor::new();
+            redactor.header(header, &format!("{name}={value}; lang=example"));
+            redactor.settle();
+            let json = format!(r#"{{"x":"{value}","y":"lang example"}}"#);
+            let hidden = redactor.body(&Media::Json, json.as_bytes()).unwrap();
+            assert!(!hidden.contains(value), "{name}: {hidden}");
+            let text = redactor
+                .body(
+                    &Media::Text("text"),
+                    format!("a {value} b example").as_bytes(),
+                )
+                .unwrap();
+            assert!(
+                !text.contains(value) && text.contains("example"),
+                "{name}: {text}"
+            );
+            let path = redactor.url(&format!("https://a.test/{value}?q={value}"));
+            assert!(!path.contains(value), "{name}: {path}");
+        }
     }
 
     proptest! {

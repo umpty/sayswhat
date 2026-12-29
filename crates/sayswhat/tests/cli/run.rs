@@ -246,6 +246,15 @@ fn listens_as_a_proxy() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    // A line that never comes ends the test by its failure, and not by the limit of the worker.
+    #[cfg(unix)]
+    {
+        let id = rustix::process::Pid::from_child(&child);
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(40));
+            _ = rustix::process::kill_process(id, rustix::process::Signal::KILL);
+        });
+    }
     let mut err = BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
     err.read_line(&mut line).unwrap();
