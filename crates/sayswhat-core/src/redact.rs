@@ -240,11 +240,21 @@ impl Redactor {
 
     /// The value of a cookie: everywhere when its name is that of a secret, else where it stands.
     fn cookie(&mut self, name: &str, value: &str) -> String {
-        if is_secret_name(name.trim(), value.trim().trim_matches('"'), Place::Text) {
-            self.hide(value)
+        // The quotes belong to the cookie and not to the value that stands in other places.
+        let trimmed = value.trim();
+        let (quote, inner) = match trimmed
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+        {
+            Some(inner) => ("\"", inner),
+            None => ("", trimmed),
+        };
+        let hidden = if is_secret_name(name.trim(), inner, Place::Text) {
+            self.hide(inner)
         } else {
-            self.hide_in_place(value)
-        }
+            self.hide_in_place(inner)
+        };
+        format!("{quote}{hidden}{quote}")
     }
 
     fn number_of(&mut self, value: &str) -> String {
@@ -1612,6 +1622,28 @@ mod tests {
             );
             let path = redactor.url(&format!("https://a.test/{value}?q={value}"));
             assert!(!path.contains(value), "{name}: {path}");
+        }
+    }
+
+    #[test]
+    fn a_cookie_value_in_quotes_is_hidden_everywhere_and_json_stays_json() {
+        for header in ["Cookie", "Set-Cookie"] {
+            for value in ["SECquo77", "SECquo77abcdefghijklmnopqrs"] {
+                let mut redactor = Redactor::new();
+                let cookie = redactor.header(header, &format!("sid=\"{value}\"; lang=en"));
+                assert!(!cookie.contains(value), "{cookie}");
+                redactor.settle();
+                let json = format!(r#"{{"id": "{value}", "n": 1}}"#);
+                let hidden = redactor.body(&Media::Json, json.as_bytes()).unwrap();
+                assert!(crate::json::is_whole(hidden.as_bytes()), "{hidden}");
+                assert!(!hidden.contains(value), "{hidden}");
+                let text = redactor
+                    .body(&Media::Text("text"), format!("Welcome {value}.").as_bytes())
+                    .unwrap();
+                assert!(!text.contains(value), "{text}");
+                let path = redactor.url(&format!("/s/{value}?q={value}"));
+                assert!(!path.contains(value), "{path}");
+            }
         }
     }
 
